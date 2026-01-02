@@ -159,16 +159,17 @@ void app_main(void) {
     // ========================================================================
     // Initialize AIC3204 Codec
     // ========================================================================
-    ESP_LOGI(TAG, "Initializing AIC3204 codec...");
-    ret = aic3204_init();
+    // NOTE: The AIC3204 codec is initialized by the XU316 firmware.
+    // We strictly avoid calling aic3204_init() here because it performs a 
+    // reset that wipes the XU316's configuration and breaks audio playback.
+    
+    // Set default volume (safe to call as it doesn't reset the codec)
+    ESP_LOGI(TAG, "Setting AIC3204 volume...");
+    ret = aic3204_set_volume(CONFIG_AIC3204_DEFAULT_VOLUME);
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "AIC3204 initialized successfully");
-        
-        // Set default volume
-        aic3204_set_volume(CONFIG_AIC3204_DEFAULT_VOLUME);
         ESP_LOGI(TAG, "Volume set to 0x%02X", CONFIG_AIC3204_DEFAULT_VOLUME);
     } else {
-        ESP_LOGW(TAG, "AIC3204 initialization failed: %s", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "Failed to set volume: %s", esp_err_to_name(ret));
     }
     
     // ========================================================================
@@ -256,6 +257,15 @@ void app_main(void) {
     
     // Blink LED to indicate ready state
     led_blink(LED_COLOR_GREEN, 200, 200, 3);
+    
+    // ========================================================================
+    // Auto-play on Startup
+    // ========================================================================
+    ESP_LOGI(TAG, "Auto-playing notification on startup...");
+    vTaskDelay(pdMS_TO_TICKS(1000));  // Wait for LED blink to complete
+    
+    // Simulate button press to play audio
+    button_event_handler(BUTTON_EVENT_SHORT_PRESS);
     
     // ========================================================================
     // Main Loop

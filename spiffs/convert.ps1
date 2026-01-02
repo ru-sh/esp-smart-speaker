@@ -1,0 +1,1 @@
+ffmpeg -i spiffs/notification.mp3 -t 0.8 -ar 16000 -ac 2 -sample_fmt s16 -acodec pcm_s16le spiffs/notification.wav

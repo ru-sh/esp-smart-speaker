@@ -26,8 +26,27 @@ typedef struct {
 } xu316_version_t;
 
 /**
+ * @brief XU316 pipeline stages for audio processing
+ */
+typedef enum {
+    XU316_PIPELINE_STAGE_PASSTHROUGH = 0x00,  // Passthrough mode (no processing)
+    XU316_PIPELINE_STAGE_AEC = 0x01,          // Acoustic Echo Cancellation
+    XU316_PIPELINE_STAGE_IC = 0x02,           // Interference Cancellation
+    XU316_PIPELINE_STAGE_NS = 0x03,           // Noise Suppression
+    XU316_PIPELINE_STAGE_AGC = 0x04,          // Automatic Gain Control
+} xu316_pipeline_stage_t;
+
+/**
+ * @brief XU316 microphone channels
+ */
+typedef enum {
+    XU316_CHANNEL_0 = 0,
+    XU316_CHANNEL_1 = 1,
+} xu316_channel_t;
+
+/**
  * @brief Initialize XU316 audio processor
- * 
+ *
  * @return ESP_OK on success, error code otherwise
  */
 esp_err_t xu316_init(void);
@@ -70,6 +89,32 @@ esp_err_t xu316_get_vnr(uint8_t *vnr_value);
  * @return ESP_OK on success, error code otherwise
  */
 esp_err_t xu316_get_version(xu316_version_t *version);
+
+/**
+ * @brief Set pipeline stage for a microphone channel
+ *
+ * @param channel Microphone channel (0 or 1)
+ * @param stage Pipeline stage to set
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t xu316_set_pipeline_stage(xu316_channel_t channel, xu316_pipeline_stage_t stage);
+
+/**
+ * @brief Get pipeline stage for a microphone channel
+ *
+ * @param channel Microphone channel (0 or 1)
+ * @param stage Pointer to store pipeline stage
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t xu316_get_pipeline_stage(xu316_channel_t channel, xu316_pipeline_stage_t *stage);
+
+/**
+ * @brief Enable I2S playback mode (XU316 generates clocks and passes through ESP32 audio)
+ *
+ * @param enable true to enable playback, false to disable
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t xu316_enable_playback(bool enable);
 
 /**
  * @brief Read XU316 register (generic)

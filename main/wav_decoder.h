@@ -49,6 +49,7 @@ typedef struct {
     uint16_t num_channels;      // Number of channels
     uint16_t bits_per_sample;   // Bits per sample
     uint32_t data_size;         // Size of audio data in bytes
+    uint32_t data_offset;       // Offset to audio data in buffer
     uint32_t num_samples;       // Total number of samples
     uint32_t duration_ms;       // Duration in milliseconds
     bool is_valid;              // Whether the WAV file is valid

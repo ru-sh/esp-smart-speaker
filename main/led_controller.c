@@ -137,11 +137,13 @@ esp_err_t led_set_rgb(uint8_t r, uint8_t g, uint8_t b) {
     }
 
     ret = led_strip_refresh(led_state.strip);
-    if (ret == ESP_OK) {
-        led_state.current_color = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to refresh LED strip: %s", esp_err_to_name(ret));
+        return ret;
     }
-
-    return ret;
+    
+    led_state.current_color = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+    return ESP_OK;
 }
 
 /**
@@ -168,10 +170,13 @@ esp_err_t led_off(void) {
     }
 
     esp_err_t ret = led_strip_clear(led_state.strip);
-    if (ret == ESP_OK) {
-        led_state.current_color = LED_COLOR_OFF;
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to clear LED strip: %s", esp_err_to_name(ret));
+        return ret;
     }
-    return ret;
+    
+    led_state.current_color = LED_COLOR_OFF;
+    return ESP_OK;
 }
 
 /**
@@ -193,13 +198,19 @@ static void led_blink_task(void *arg) {
 
     while (led_state.is_blinking) {
         // Turn on
-        led_set_color(params->rgb);
+        esp_err_t ret = led_set_color(params->rgb);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to set LED color in blink task");
+        }
         vTaskDelay(pdMS_TO_TICKS(params->on_ms));
 
         if (!led_state.is_blinking) break;
 
         // Turn off
-        led_off();
+        ret = led_off();
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to turn off LED in blink task");
+        }
         vTaskDelay(pdMS_TO_TICKS(params->off_ms));
 
         blinks++;
@@ -223,12 +234,15 @@ esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t coun
         return ESP_ERR_INVALID_STATE;
     }
 
-    // Stop any existing effect
+    // Stop any existing effect and wait for cleanup
     led_stop_blink();
     led_stop_pulse();
     
-    // Small delay to ensure previous task has fully cleaned up
-    vTaskDelay(pdMS_TO_TICKS(50));
+    // Ensure LED is off and RMT channel is idle
+    led_off();
+    
+    // Longer delay to ensure RMT channel is fully released
+    vTaskDelay(pdMS_TO_TICKS(100));
 
     // Allocate parameters
     typedef struct {
@@ -317,7 +331,10 @@ static void led_pulse_task(void *arg) {
             uint8_t scaled_r = (r * brightness) / 255;
             uint8_t scaled_g = (g * brightness) / 255;
             uint8_t scaled_b = (b * brightness) / 255;
-            led_set_rgb(scaled_r, scaled_g, scaled_b);
+            esp_err_t ret = led_set_rgb(scaled_r, scaled_g, scaled_b);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to set LED in pulse task (fade in)");
+            }
             vTaskDelay(pdMS_TO_TICKS(step_delay));
         }
 
@@ -327,7 +344,10 @@ static void led_pulse_task(void *arg) {
             uint8_t scaled_r = (r * brightness) / 255;
             uint8_t scaled_g = (g * brightness) / 255;
             uint8_t scaled_b = (b * brightness) / 255;
-            led_set_rgb(scaled_r, scaled_g, scaled_b);
+            esp_err_t ret = led_set_rgb(scaled_r, scaled_g, scaled_b);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to set LED in pulse task (fade out)");
+            }
             vTaskDelay(pdMS_TO_TICKS(step_delay));
         }
     }
@@ -347,9 +367,15 @@ esp_err_t led_pulse(uint32_t rgb, uint32_t period_ms) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    // Stop any existing effect
+    // Stop any existing effect and wait for cleanup
     led_stop_blink();
     led_stop_pulse();
+    
+    // Ensure LED is off and RMT channel is idle
+    led_off();
+    
+    // Delay to ensure RMT channel is fully released
+    vTaskDelay(pdMS_TO_TICKS(100));
 
     // Allocate parameters
     typedef struct {

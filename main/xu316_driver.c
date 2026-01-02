@@ -23,6 +23,9 @@ static bool xu316_initialized = false;
 #define XU316_CMD_MUTE          0x10  // Mute control
 #define XU316_CMD_VNR           0x80  // Voice Noise Reduction value
 #define XU316_CMD_MUTE_STATUS   0x81  // Mute status
+#define XU316_CMD_PIPELINE_CH0  0x82  // Pipeline stage for channel 0
+#define XU316_CMD_PIPELINE_CH1  0x83  // Pipeline stage for channel 1
+#define XU316_CMD_PLAYBACK_EN   0x90  // Enable/disable playback mode
 
 esp_err_t xu316_write_bytes(uint8_t resid, uint8_t cmd, const uint8_t *data, uint8_t len) {
     if (data == NULL && len > 0) {
@@ -97,6 +100,23 @@ esp_err_t xu316_init(void) {
     ret = xu316_set_mute(false);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to unmute XU316");
+    }
+    
+    // Enable playback mode (XU316 generates I2S clocks)
+    ret = xu316_enable_playback(true);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to enable playback mode");
+    }
+    
+    // Set pipeline stages to passthrough for both channels
+    ret = xu316_set_pipeline_stage(XU316_CHANNEL_0, XU316_PIPELINE_STAGE_PASSTHROUGH);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to set channel 0 pipeline stage");
+    }
+    
+    ret = xu316_set_pipeline_stage(XU316_CHANNEL_1, XU316_PIPELINE_STAGE_PASSTHROUGH);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to set channel 1 pipeline stage");
     }
     
     ESP_LOGI(TAG, "XU316 initialized successfully");
@@ -184,4 +204,53 @@ esp_err_t xu316_get_version(xu316_version_t *version) {
     version->patch = ver_data[2];
     
     return ESP_OK;
+}
+
+esp_err_t xu316_set_pipeline_stage(xu316_channel_t channel, xu316_pipeline_stage_t stage) {
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    uint8_t cmd = (channel == XU316_CHANNEL_0) ? XU316_CMD_PIPELINE_CH0 : XU316_CMD_PIPELINE_CH1;
+    uint8_t value = (uint8_t)stage;
+    
+    ESP_LOGI(TAG, "Setting channel %d pipeline stage to %d", channel, stage);
+    
+    return xu316_write_bytes(XU316_RESID_AUDIO, cmd, &value, 1);
+}
+
+esp_err_t xu316_get_pipeline_stage(xu316_channel_t channel, xu316_pipeline_stage_t *stage) {
+    if (stage == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    uint8_t cmd = (channel == XU316_CHANNEL_0) ? XU316_CMD_PIPELINE_CH0 : XU316_CMD_PIPELINE_CH1;
+    uint8_t value;
+    
+    esp_err_t ret = xu316_read_bytes(XU316_RESID_AUDIO, cmd, &value, 1);
+    if (ret == ESP_OK) {
+        *stage = (xu316_pipeline_stage_t)value;
+    }
+    
+    return ret;
+}
+
+esp_err_t xu316_enable_playback(bool enable) {
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    ESP_LOGI(TAG, "%s playback mode (I2S clock generation)", enable ? "Enabling" : "Disabling");
+    
+    // Value: 1=enable playback, 0=disable playback
+    uint8_t value = enable ? 1 : 0;
+    
+    return xu316_write_bytes(XU316_RESID_AUDIO, XU316_CMD_PLAYBACK_EN, &value, 1);
 }

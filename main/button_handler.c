@@ -177,7 +177,6 @@ static void button_task(void *arg) {
     uint32_t last_change_time = 0;
     bool last_stable_state = false;
     bool last_raw_state = false;
-    uint32_t poll_count = 0;
     
     ESP_LOGI(TAG, "Button task started");
     
@@ -192,12 +191,6 @@ static void button_task(void *arg) {
         // Wait for notification from ISR or timeout
         uint32_t notification = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
         
-        // Periodic debug logging
-        if (++poll_count % 50 == 0) {  // Every 5 seconds
-            int current_level = gpio_get_level(button_state.gpio_num);
-            ESP_LOGI(TAG, "Button poll: GPIO=%d, notifications=%lu", current_level, notification);
-        }
-
         // Read current button state (active low)
         int level = gpio_get_level(button_state.gpio_num);
         bool current_state = (level == 0);  // Pressed when low

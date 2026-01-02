@@ -7,8 +7,7 @@ else()
 endif()
 
 idf_component_register(
-    SRCS
-        "tcp_client_main.c"
+        SRCS "main.c"
         "${tcp_client_ip}"
         "filesystem_manager.c"
         "i2c_manager.c"

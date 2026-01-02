@@ -125,15 +125,37 @@ esp_err_t aic3204_init(void) {
     }
     
     // Page 0: Clock and interface configuration
-    // Use BCLK and WCLK from I2S (slave mode)
+    // Configure codec as slave - receive BCLK and WCLK from XU316
     ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_CLK_MUX, 0x03);  // CODEC_CLKIN = BCLK
     if (ret != ESP_OK) return ret;
     
-    // Configure audio interface (I2S, 32-bit, slave mode)
-    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_CODEC_IF, 0x00);  // I2S mode, 16-bit
+    // Configure NDAC and MDAC for proper clock division
+    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_NDAC, 0x81);  // NDAC = 1, powered on
+    if (ret != ESP_OK) return ret;
+    
+    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_MDAC, 0x82);  // MDAC = 2, powered on
+    if (ret != ESP_OK) return ret;
+    
+    // Configure DOSR (DAC Oversampling Rate) = 128
+    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_DOSR_MSB, 0x00);
+    if (ret != ESP_OK) return ret;
+    
+    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_DOSR_LSB, 0x80);  // DOSR = 128
+    if (ret != ESP_OK) return ret;
+    
+    // Configure audio interface (I2S, 32-bit to match ESP32 output, slave mode)
+    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_CODEC_IF, 0x30);  // I2S mode, 32-bit, slave
     if (ret != ESP_OK) return ret;
     
     ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_DATA_OFFSET, 0x00);  // No offset
+    if (ret != ESP_OK) return ret;
+    
+    // Set BCLK and WCLK as inputs (slave mode)
+    ret = aic3204_write_register(AIC3204_PAGE_0, AIC3204_INTERFACE_CTRL, 0x00);  // BCLK, WCLK inputs
+    if (ret != ESP_OK) return ret;
+    
+    // Processing block selection - PRB_P1 (basic processing)
+    ret = aic3204_write_register(AIC3204_PAGE_0, 0x3C, 0x01);  // DAC signal processing block PRB_P1
     if (ret != ESP_OK) return ret;
     
     // Page 1: Power and routing configuration
@@ -146,36 +168,70 @@ esp_err_t aic3204_init(void) {
     ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_PLAYBACK_CFG, 0x00);  // Default playback
     if (ret != ESP_OK) return ret;
     
-    // Route DAC to outputs
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_ROUTE, 0x08);  // DAC_L to HPL
+    // Configure common mode voltage
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_CM_CTRL, 0x40);  // Full chip common mode = 0.9V
     if (ret != ESP_OK) return ret;
     
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_ROUTE, 0x08);  // DAC_R to HPR
+    // Route DAC to outputs (DAC_L -> HPL, DAC_R -> HPR)
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_ROUTE, 0x08);  // DAC_L routed to HPL
     if (ret != ESP_OK) return ret;
     
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_ROUTE, 0x08);  // DAC_L to LOL
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_ROUTE, 0x08);  // DAC_R routed to HPR
     if (ret != ESP_OK) return ret;
     
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_ROUTE, 0x08);  // DAC_R to LOR
+    // Route DAC to line outputs as well
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_ROUTE, 0x08);  // DAC_L routed to LOL
+    if (ret != ESP_OK) return ret;
+    
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_ROUTE, 0x08);  // DAC_R routed to LOR
     if (ret != ESP_OK) return ret;
     
     // Set initial volume
     ret = aic3204_set_volume(AIC3204_VOL_DEFAULT);
     if (ret != ESP_OK) return ret;
     
-    // Power up HP and Line-out drivers
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HP_DRIVER, 0xC0);  // Power up HP drivers
+    // Unmute and set HP driver gain
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, 0x00);  // 0dB gain, unmuted
     if (ret != ESP_OK) return ret;
     
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, 0x06);  // Power up Line-out
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_GAIN, 0x00);  // 0dB gain, unmuted
     if (ret != ESP_OK) return ret;
     
-    // Page 0: Power up DAC
-    ret = aic3204_write_register(AIC3204_PAGE_0, 0x3F, 0xD4);  // Power up DAC L/R
+    // Unmute and set Line-out driver gain
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_GAIN, 0x00);  // 0dB gain, unmuted
     if (ret != ESP_OK) return ret;
     
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_GAIN, 0x00);  // 0dB gain, unmuted
+    if (ret != ESP_OK) return ret;
+    
+    // Power up HP drivers
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HP_DRIVER, 0xC6);  // Power up HPL and HPR drivers
+    if (ret != ESP_OK) return ret;
+    
+    // Power up Line-out drivers
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, 0x06);  // Power up LOL and LOR
+    if (ret != ESP_OK) return ret;
+    
+    // Small delay for analog settling
+    vTaskDelay(pdMS_TO_TICKS(10));
+    
+    // Page 0: Power up and configure DAC
+    ret = aic3204_write_register(AIC3204_PAGE_0, 0x3F, 0xD6);  // Power up DAC L/R with soft-step
+    if (ret != ESP_OK) return ret;
+    
+    // Set DAC volume to 0dB
+    ret = aic3204_write_register(AIC3204_PAGE_0, 0x41, 0x00);  // DAC L volume = 0dB
+    if (ret != ESP_OK) return ret;
+    
+    ret = aic3204_write_register(AIC3204_PAGE_0, 0x42, 0x00);  // DAC R volume = 0dB
+    if (ret != ESP_OK) return ret;
+    
+    // Unmute DAC
     ret = aic3204_write_register(AIC3204_PAGE_0, 0x40, 0x00);  // Unmute DAC L/R
     if (ret != ESP_OK) return ret;
+    
+    // Small delay for DAC to stabilize
+    vTaskDelay(pdMS_TO_TICKS(50));
     
     codec_initialized = true;
     ESP_LOGI(TAG, "AIC3204 initialized successfully");
