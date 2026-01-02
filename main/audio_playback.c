@@ -8,6 +8,7 @@
 #include "i2s_driver.h"
 #include "filesystem_manager.h"
 #include "aic3204_driver.h"
+#include "xu316_driver.h"
 #include "board_config.h"
 #include "app_config.h"
 #include "esp_log.h"
@@ -98,10 +99,21 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
         return ret;
     }
     
+    // Enable XU316 playback mode to generate I2S clocks (BCLK/WS)
+    ESP_LOGI(TAG, "Enabling XU316 I2S clock generation for playback...");
+    ret = xu316_enable_playback(true);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to enable XU316 playback mode: %s", esp_err_to_name(ret));
+    }
+    
+    // Small delay to let XU316 start clock generation
+    vTaskDelay(pdMS_TO_TICKS(100));
+    
     // Configure I2S for this WAV file
     i2s_driver_config_t i2s_cfg = I2S_DRIVER_DEFAULT_CONFIG();
     i2s_cfg.sample_rate = wav_info.sample_rate;
     i2s_cfg.channels = wav_info.num_channels;
+    i2s_cfg.direction = I2S_DIR_TX;
     
     // Note: We use 32-bit I2S regardless of WAV bit depth
     i2s_cfg.bits_per_sample = 32;
@@ -109,6 +121,7 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
     ret = i2s_driver_init(&i2s_cfg);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize I2S driver");
+        xu316_enable_playback(false);
         return ret;
     }
     
@@ -117,6 +130,7 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start I2S driver");
         i2s_driver_deinit();
+        xu316_enable_playback(false);
         return ret;
     }
     
@@ -200,8 +214,12 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
         return ESP_ERR_NOT_SUPPORTED;
     }
     
-    // Do NOT stop I2S here to allow continuous operation (e.g. record immediately after)
-    // i2s_driver_stop();
+    // Stop I2S to release resources
+    i2s_driver_stop();
+    
+    // Disable XU316 playback mode to stop I2S clock generation
+    ESP_LOGI(TAG, "Disabling XU316 I2S clock generation after playback...");
+    xu316_enable_playback(false);
     
     playback_stats.files_played++;
     
@@ -581,6 +599,28 @@ esp_err_t audio_playback_set_volume(uint8_t volume) {
     return aic3204_set_volume(volume);
 }
 
+/**
+ * @brief Calculate RMS energy of an audio chunk (32-bit stereo)
+ *
+ * @param data Pointer to audio data (32-bit samples)
+ * @param num_samples Number of samples (not bytes)
+ * @return uint32_t RMS energy value
+ */
+static uint32_t calculate_rms_energy(const int32_t *data, size_t num_samples) {
+    if (data == NULL || num_samples == 0) {
+        return 0;
+    }
+
+    uint64_t sum = 0;
+    for (size_t i = 0; i < num_samples; i++) {
+        int64_t sample = data[i];
+        sum += (sample * sample) >> 16;  // Scale down to prevent overflow
+    }
+
+    uint32_t mean = (uint32_t)(sum / num_samples);
+    return mean;  // Return mean square (RMS without sqrt for efficiency)
+}
+
 esp_err_t audio_record_sync(uint8_t *buffer, size_t buffer_size, uint32_t duration_ms, size_t *bytes_recorded) {
     if (!is_initialized) {
         ESP_LOGE(TAG, "Not initialized");
@@ -599,55 +639,163 @@ esp_err_t audio_record_sync(uint8_t *buffer, size_t buffer_size, uint32_t durati
     
     set_playback_state(AUDIO_PLAYBACK_STATE_RECORDING);
     ESP_LOGI(TAG, "Starting recording: %lu ms", duration_ms);
-    
-    // Configure I2S for recording (32-bit stereo 16kHz)
+
+    // NOTE: XU316 microphone I2S output is always active - no need to enable playback mode
+    // The playback mode (command 0x90) is for speaker loopback/AEC, not microphone output
+    ESP_LOGI(TAG, "XU316 microphone I2S is always active at 48kHz");
+
+    // Configure I2S for recording (32-bit stereo, match board sample rate)
+    esp_err_t ret;
     i2s_driver_config_t i2s_cfg = I2S_DRIVER_DEFAULT_CONFIG();
-    i2s_cfg.sample_rate = 16000;
+    i2s_cfg.sample_rate = AUDIO_SAMPLE_RATE;  // 48kHz (matches XU316 firmware)
     i2s_cfg.channels = 2;
     i2s_cfg.bits_per_sample = 32;
+    i2s_cfg.direction = I2S_DIR_RX;
+    i2s_cfg.role = I2S_ROLE_SLAVE;  // XU316 provides BCLK/WS
+    // Increase DMA buffers for 48kHz to prevent overflow
+    i2s_cfg.dma_buffer_count = 8;
+    i2s_cfg.dma_buffer_size = 512;
     
-    esp_err_t ret = i2s_driver_init(&i2s_cfg);
+    ret = i2s_driver_init(&i2s_cfg);
     if (ret != ESP_OK) {
         set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+        ESP_LOGE(TAG, "Failed to initialize I2S for recording: %s", esp_err_to_name(ret));
         return ret;
     }
-    
+
     ret = i2s_driver_start();
     if (ret != ESP_OK) {
+        i2s_driver_deinit();
         set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+        ESP_LOGE(TAG, "Failed to start I2S for recording: %s", esp_err_to_name(ret));
         return ret;
     }
-    
-    // Give some time for clocks to stabilize
-    vTaskDelay(pdMS_TO_TICKS(50));
-    
+
+    // Give more time for I2S slave to synchronize with XU316 clocks
+    ESP_LOGI(TAG, "Waiting for I2S slave to synchronize with XU316 clocks...");
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    // VAD state tracking
+    typedef enum {
+        VAD_STATE_WAITING_FOR_SPEECH,   // Waiting for initial speech detection
+        VAD_STATE_RECORDING_SPEECH,      // Recording active speech
+        VAD_STATE_SILENCE_DETECTED       // Silence after speech, stop recording
+    } vad_state_t;
+
+    vad_state_t vad_state = VAD_STATE_WAITING_FOR_SPEECH;
     size_t total_read = 0;
     uint32_t start_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    uint32_t speech_start_time = 0;
+    uint32_t silence_start_time = 0;
     uint32_t timeout_ms = duration_ms + 1000; // Allow extra time for overhead/sync
-    
-    while ((xTaskGetTickCount() * portTICK_PERIOD_MS - start_time) < timeout_ms && 
-           total_read < buffer_size) {
-        
-        size_t chunk_size = (buffer_size - total_read) > PLAYBACK_CHUNK_SIZE ? 
+    int consecutive_timeouts = 0;
+    int consecutive_silence_chunks = 0;
+    int successful_reads = 0;
+
+    ESP_LOGI(TAG, "Beginning VAD-enabled recording, max duration: %lu ms", duration_ms);
+    ESP_LOGI(TAG, "VAD config - Energy threshold: %d, Min speech: %d ms, Silence timeout: %d ms",
+             VAD_ENERGY_THRESHOLD, VAD_MIN_SPEECH_DURATION_MS, VAD_SILENCE_TIMEOUT_MS);
+
+    while ((xTaskGetTickCount() * portTICK_PERIOD_MS - start_time) < timeout_ms &&
+           total_read < buffer_size &&
+           vad_state != VAD_STATE_SILENCE_DETECTED) {
+
+        size_t chunk_size = (buffer_size - total_read) > PLAYBACK_CHUNK_SIZE ?
                             PLAYBACK_CHUNK_SIZE : (buffer_size - total_read);
-        
+
         size_t bytes_read = 0;
-        ret = i2s_driver_read(buffer + total_read, chunk_size, &bytes_read, 100);
-        
-        if (ret == ESP_OK) {
+        ret = i2s_driver_read(buffer + total_read, chunk_size, &bytes_read, 500);
+
+        if (ret == ESP_OK && bytes_read > 0) {
             total_read += bytes_read;
-        } else if (ret == ESP_ERR_TIMEOUT) {
-            // Just continue, but maybe log periodically
-            static uint32_t last_log = 0;
-            if (xTaskGetTickCount() - last_log > pdMS_TO_TICKS(500)) {
-                ESP_LOGD(TAG, "Recording: still waiting for data (timeout)...");
-                last_log = xTaskGetTickCount();
+            successful_reads++;
+            consecutive_timeouts = 0;
+
+            // Calculate energy for VAD
+            size_t num_samples = bytes_read / sizeof(int32_t);
+            uint32_t energy = calculate_rms_energy((const int32_t *)(buffer + total_read - bytes_read), num_samples);
+
+            uint32_t current_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+            // VAD state machine
+            switch (vad_state) {
+                case VAD_STATE_WAITING_FOR_SPEECH:
+                    if (energy > VAD_ENERGY_THRESHOLD) {
+                        vad_state = VAD_STATE_RECORDING_SPEECH;
+                        speech_start_time = current_time;
+                        consecutive_silence_chunks = 0;
+                        ESP_LOGI(TAG, "Speech detected! Energy: %lu (threshold: %d)",
+                                 energy, VAD_ENERGY_THRESHOLD);
+                    }
+                    break;
+
+                case VAD_STATE_RECORDING_SPEECH:
+                    if (energy > VAD_ENERGY_THRESHOLD) {
+                        // Speech still active, reset silence counter
+                        consecutive_silence_chunks = 0;
+                        silence_start_time = 0;
+                    } else {
+                        // Low energy detected
+                        consecutive_silence_chunks++;
+
+                        if (silence_start_time == 0) {
+                            silence_start_time = current_time;
+                        }
+
+                        // Check if we've been recording speech long enough
+                        uint32_t speech_duration = current_time - speech_start_time;
+                        uint32_t silence_duration = current_time - silence_start_time;
+
+                        if (speech_duration >= VAD_MIN_SPEECH_DURATION_MS) {
+                            // We've recorded enough speech, check silence duration
+                            if (silence_duration >= VAD_SILENCE_TIMEOUT_MS ||
+                                consecutive_silence_chunks >= VAD_SILENCE_CHUNK_COUNT) {
+                                vad_state = VAD_STATE_SILENCE_DETECTED;
+                                ESP_LOGI(TAG, "Silence detected after %lu ms of speech, stopping recording",
+                                         speech_duration);
+                            }
+                        }
+                    }
+
+                    if ((successful_reads % 20) == 0) {  // Log every 20 chunks
+                        ESP_LOGI(TAG, "Recording... Total: %d bytes, Energy: %lu, State: %s",
+                                 total_read, energy,
+                                 vad_state == VAD_STATE_RECORDING_SPEECH ? "SPEECH" : "SILENCE");
+                    }
+                    break;
+
+                case VAD_STATE_SILENCE_DETECTED:
+                    // Should not reach here due to while loop condition
+                    break;
+            }
+
+        } else if (ret == ESP_ERR_TIMEOUT || bytes_read == 0) {
+            consecutive_timeouts++;
+            if (consecutive_timeouts == 1 || (consecutive_timeouts % 10) == 0) {
+                ESP_LOGW(TAG, "Timeout %d: %d bytes read. Total: %d/%d",
+                         consecutive_timeouts, bytes_read, total_read, buffer_size);
+            }
+            if (consecutive_timeouts > 5) {
+                ESP_LOGE(TAG, "Too many consecutive timeouts, aborting");
+                break;
             }
         } else {
             ESP_LOGE(TAG, "I2S read failed: %s", esp_err_to_name(ret));
             break;
         }
     }
+
+    const char *stop_reason = "unknown";
+    if (vad_state == VAD_STATE_SILENCE_DETECTED) {
+        stop_reason = "silence detected";
+    } else if (total_read >= buffer_size) {
+        stop_reason = "buffer full";
+    } else if ((xTaskGetTickCount() * portTICK_PERIOD_MS - start_time) >= timeout_ms) {
+        stop_reason = "timeout";
+    }
+
+    ESP_LOGI(TAG, "Recording stopped: %s, %d successful reads, %d bytes total",
+             stop_reason, successful_reads, total_read);
     
     *bytes_recorded = total_read;
     if (total_read < buffer_size) {
@@ -656,9 +804,12 @@ esp_err_t audio_record_sync(uint8_t *buffer, size_t buffer_size, uint32_t durati
         ESP_LOGI(TAG, "Recording completed: %d bytes", total_read);
     }
     
-    // Do NOT stop I2S here
-    // i2s_driver_stop();
-    
+    // Stop I2S to release resources
+    i2s_driver_stop();
+
+    // NOTE: Don't disable XU316 playback mode - microphone I2S is always active
+    ESP_LOGI(TAG, "Recording stopped, I2S driver stopped");
+
     set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
     return ESP_OK;
 }
@@ -682,14 +833,26 @@ esp_err_t audio_playback_buffer_sync(const uint8_t *buffer, size_t buffer_size) 
     set_playback_state(AUDIO_PLAYBACK_STATE_PLAYING);
     ESP_LOGI(TAG, "Playing buffer sync: %d bytes", buffer_size);
     
-    // Configure I2S for playback (assuming 32-bit stereo 16kHz matching recording)
+    // Enable XU316 playback mode to generate I2S clocks (BCLK/WS)
+    ESP_LOGI(TAG, "Enabling XU316 I2S clock generation for buffer playback...");
+    esp_err_t ret = xu316_enable_playback(true);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to enable XU316 playback mode: %s", esp_err_to_name(ret));
+    }
+    
+    // Small delay to let XU316 start clock generation
+    vTaskDelay(pdMS_TO_TICKS(100));
+    
+    // Configure I2S for playback (32-bit stereo, match board sample rate)
     i2s_driver_config_t i2s_cfg = I2S_DRIVER_DEFAULT_CONFIG();
-    i2s_cfg.sample_rate = 16000;
+    i2s_cfg.sample_rate = AUDIO_SAMPLE_RATE;  // 48kHz (matches XU316 firmware)
     i2s_cfg.channels = 2;
     i2s_cfg.bits_per_sample = 32;
+    i2s_cfg.direction = I2S_DIR_TX;
     
-    esp_err_t ret = i2s_driver_init(&i2s_cfg);
+    ret = i2s_driver_init(&i2s_cfg);
     if (ret != ESP_OK) {
+        xu316_enable_playback(false);
         set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
         return ret;
     }
@@ -697,6 +860,7 @@ esp_err_t audio_playback_buffer_sync(const uint8_t *buffer, size_t buffer_size) 
     ret = i2s_driver_start();
     if (ret != ESP_OK) {
         i2s_driver_deinit();
+        xu316_enable_playback(false);
         set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
         return ret;
     }
@@ -717,10 +881,14 @@ esp_err_t audio_playback_buffer_sync(const uint8_t *buffer, size_t buffer_size) 
         offset += bytes_written;
     }
     
-    ESP_LOGI(TAG, "Playback completed");
+    ESP_LOGI(TAG, "Playback completed: %d bytes played", offset);
     
-    // Do NOT stop I2S here
-    // i2s_driver_stop();
+    // Stop I2S to release resources
+    i2s_driver_stop();
+    
+    // Disable XU316 playback mode to stop I2S clock generation
+    ESP_LOGI(TAG, "Disabling XU316 I2S clock generation after buffer playback...");
+    xu316_enable_playback(false);
     
     set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
     return ESP_OK;

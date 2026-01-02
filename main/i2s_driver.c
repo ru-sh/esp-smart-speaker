@@ -24,103 +24,104 @@ esp_err_t i2s_driver_init(const i2s_driver_config_t *config) {
     }
     
     if (is_initialized) {
-        // Check if config is identical to current
-        if (memcmp(&current_config, config, sizeof(i2s_driver_config_t)) == 0) {
-            ESP_LOGD(TAG, "Already initialized with same config");
-            return ESP_OK;
-        }
-        ESP_LOGI(TAG, "Reconfiguring I2S (different config)");
+        ESP_LOGD(TAG, "Reinitializing I2S...");
         i2s_driver_deinit();
     }
     
-    ESP_LOGI(TAG, "Initializing I2S driver (SLAVE mode - XU316 is master)");
-    ESP_LOGI(TAG, "  Sample rate: %lu Hz", config->sample_rate);
-    ESP_LOGI(TAG, "  Bits per sample: %d", config->bits_per_sample);
-    ESP_LOGI(TAG, "  Channels: %d", config->channels);
+    ESP_LOGI(TAG, "Initializing I2S driver (%s)", 
+             (config->role == I2S_ROLE_MASTER) ? "MASTER mode" : "SLAVE mode");
+    ESP_LOGI(TAG, "  Dir: %s, Rate: %lu, Bits: %d, Ch: %d", 
+             (config->direction == I2S_DIR_TX) ? "TX" : ((config->direction == I2S_DIR_RX) ? "RX" : "DUPLEX"),
+             config->sample_rate, config->bits_per_sample, config->channels);
     
-    // Create I2S TX and RX channels in SLAVE mode
-    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_SLAVE);
+    // Create I2S channels
+    i2s_role_t role = (config->role == I2S_ROLE_MASTER) ? I2S_ROLE_MASTER : I2S_ROLE_SLAVE;
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, role);
     chan_cfg.dma_desc_num = config->dma_buffer_count;
     chan_cfg.dma_frame_num = (config->dma_buffer_size > 511) ? 511 : config->dma_buffer_size;
     chan_cfg.auto_clear = true;
     
-    esp_err_t ret = i2s_new_channel(&chan_cfg, &tx_chan, &rx_chan);
+    i2s_chan_handle_t *tx_handle_ptr = (config->direction & I2S_DIR_TX) ? &tx_chan : NULL;
+    i2s_chan_handle_t *rx_handle_ptr = (config->direction & I2S_DIR_RX) ? &rx_chan : NULL;
+
+    esp_err_t ret = i2s_new_channel(&chan_cfg, tx_handle_ptr, rx_handle_ptr);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to create I2S channels: %s", esp_err_to_name(ret));
         return ret;
     }
     
-    // Configure I2S standard mode for TX
-    i2s_std_config_t tx_std_cfg = {
-        .clk_cfg = {
-            .sample_rate_hz = config->sample_rate,
-            .clk_src = I2S_CLK_SRC_DEFAULT,
-            .mclk_multiple = I2S_MCLK_MULTIPLE_256,
-        },
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
-            (i2s_data_bit_width_t)config->bits_per_sample,
-            (i2s_slot_mode_t)(config->channels == 1 ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO)
-        ),
-        .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED,
-            .bclk = I2S_BCK_PIN,
-            .ws = I2S_WS_PIN,
-            .dout = I2S_DATA_OUT_PIN,
-            .din = I2S_GPIO_UNUSED,
-            .invert_flags = {
-                .mclk_inv = false,
-                .bclk_inv = false,
-                .ws_inv = false,
+    // Configure TX if enabled
+    if (tx_chan) {
+        i2s_std_config_t tx_std_cfg = {
+            .clk_cfg = {
+                .sample_rate_hz = config->sample_rate,
+                .clk_src = I2S_CLK_SRC_DEFAULT,
+                .mclk_multiple = I2S_MCLK_MULTIPLE_512,
             },
-        },
-    };
-    
-    // Configure slot for TX
-    tx_std_cfg.slot_cfg.slot_mode = (config->channels == 1) ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO;
-    tx_std_cfg.slot_cfg.slot_mask = (config->channels == 1) ? I2S_STD_SLOT_LEFT : I2S_STD_SLOT_BOTH;
-    
-    ret = i2s_channel_init_std_mode(tx_chan, &tx_std_cfg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2S TX mode: %s", esp_err_to_name(ret));
-        i2s_del_channel(tx_chan);
-        i2s_del_channel(rx_chan);
-        return ret;
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+                (i2s_data_bit_width_t)config->bits_per_sample,
+                (i2s_slot_mode_t)(config->channels == 1 ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO)
+            ),
+            .gpio_cfg = {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = I2S_BCK_PIN,
+                .ws = I2S_WS_PIN,
+                .dout = I2S_DATA_OUT_PIN,
+                .din = I2S_GPIO_UNUSED,
+            },
+        };
+        tx_std_cfg.slot_cfg.slot_mode = (config->channels == 1) ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO;
+        tx_std_cfg.slot_cfg.slot_mask = (config->channels == 1) ? I2S_STD_SLOT_LEFT : I2S_STD_SLOT_BOTH;
+
+        ret = i2s_channel_init_std_mode(tx_chan, &tx_std_cfg);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to init TX std mode");
+            return ret;
+        }
     }
 
     // Configure I2S standard mode for RX
-    i2s_std_config_t rx_std_cfg = tx_std_cfg; // Copy basics
-    rx_std_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
-    rx_std_cfg.gpio_cfg.din = I2S_DATA_IN_PIN;
-    
-    ret = i2s_channel_init_std_mode(rx_chan, &rx_std_cfg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2S RX mode: %s", esp_err_to_name(ret));
-        i2s_del_channel(tx_chan);
-        i2s_del_channel(rx_chan);
-        return ret;
+    if (rx_chan) {
+        i2s_std_config_t rx_std_cfg = {
+            .clk_cfg = {
+                .sample_rate_hz = config->sample_rate,
+                .clk_src = I2S_CLK_SRC_DEFAULT,
+                .mclk_multiple = I2S_MCLK_MULTIPLE_512,
+            },
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+                (i2s_data_bit_width_t)config->bits_per_sample,
+                (i2s_slot_mode_t)(config->channels == 1 ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO)
+            ),
+            .gpio_cfg = {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = I2S_BCK_PIN,
+                .ws = I2S_WS_PIN,
+                .dout = I2S_GPIO_UNUSED,
+                .din = I2S_DATA_IN_PIN,
+            },
+        };
+        rx_std_cfg.slot_cfg.slot_mode = (config->channels == 1) ? I2S_SLOT_MODE_MONO : I2S_SLOT_MODE_STEREO;
+        rx_std_cfg.slot_cfg.slot_mask = (config->channels == 1) ? I2S_STD_SLOT_LEFT : I2S_STD_SLOT_BOTH;
+
+        ret = i2s_channel_init_std_mode(rx_chan, &rx_std_cfg);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to init RX std mode");
+            return ret;
+        }
     }
     
-    // Save configuration
     memcpy(&current_config, config, sizeof(i2s_driver_config_t));
     is_initialized = true;
     is_started = false;
     
-    ESP_LOGI(TAG, "I2S driver initialized successfully");
     return ESP_OK;
 }
 
 esp_err_t i2s_driver_deinit(void) {
-    if (!is_initialized) {
-        ESP_LOGW(TAG, "Not initialized");
-        return ESP_ERR_INVALID_STATE;
-    }
+    if (!is_initialized) return ESP_OK;
     
-    // Stop if running
-    if (is_started) {
-        i2s_driver_stop();
-    }
+    if (is_started) i2s_driver_stop();
     
-    // Delete channels
     if (tx_chan) {
         i2s_del_channel(tx_chan);
         tx_chan = NULL;
@@ -131,34 +132,18 @@ esp_err_t i2s_driver_deinit(void) {
     }
     
     is_initialized = false;
-    is_started = false;
-    
-    ESP_LOGI(TAG, "I2S driver deinitialized");
     return ESP_OK;
 }
 
 esp_err_t i2s_driver_start(void) {
-    if (!is_initialized) {
-        ESP_LOGE(TAG, "Not initialized");
-        return ESP_ERR_INVALID_STATE;
-    }
+    if (!is_initialized) return ESP_ERR_INVALID_STATE;
+    if (is_started) return ESP_OK;
     
-    if (is_started) {
-        ESP_LOGW(TAG, "Already started");
-        return ESP_OK;
+    if (tx_chan) {
+        ESP_ERROR_CHECK(i2s_channel_enable(tx_chan));
     }
-    
-    esp_err_t ret = i2s_channel_enable(tx_chan);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to enable TX channel: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    ret = i2s_channel_enable(rx_chan);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to enable RX channel: %s", esp_err_to_name(ret));
-        i2s_channel_disable(tx_chan);
-        return ret;
+    if (rx_chan) {
+        ESP_ERROR_CHECK(i2s_channel_enable(rx_chan));
     }
     
     is_started = true;
@@ -167,21 +152,10 @@ esp_err_t i2s_driver_start(void) {
 }
 
 esp_err_t i2s_driver_stop(void) {
-    if (!is_initialized) {
-        ESP_LOGE(TAG, "Not initialized");
-        return ESP_ERR_INVALID_STATE;
-    }
+    if (!is_initialized || !is_started) return ESP_OK;
     
-    if (!is_started) {
-        ESP_LOGW(TAG, "Already stopped");
-        return ESP_OK;
-    }
-    
-    esp_err_t ret = i2s_channel_disable(tx_chan);
-    if (ret != ESP_OK) ESP_LOGE(TAG, "Failed to disable TX channel: %s", esp_err_to_name(ret));
-
-    ret = i2s_channel_disable(rx_chan);
-    if (ret != ESP_OK) ESP_LOGE(TAG, "Failed to disable RX channel: %s", esp_err_to_name(ret));
+    if (tx_chan) i2s_channel_disable(tx_chan);
+    if (rx_chan) i2s_channel_disable(rx_chan);
     
     is_started = false;
     ESP_LOGI(TAG, "I2S driver stopped");

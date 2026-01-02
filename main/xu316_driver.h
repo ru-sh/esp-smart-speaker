@@ -38,10 +38,16 @@ typedef enum {
 
 /**
  * @brief XU316 microphone channels
+ *
+ * XU316 firmware v1.1.0 optimizes channels for different purposes:
+ * - Channel 0: ASR (Automatic Speech Recognition) pipeline
+ * - Channel 1: Micro Wake Word detection pipeline
+ *
+ * Both channels run at 48kHz sample rate.
  */
 typedef enum {
-    XU316_CHANNEL_0 = 0,
-    XU316_CHANNEL_1 = 1,
+    XU316_CHANNEL_0 = 0,  // ASR-optimized channel
+    XU316_CHANNEL_1 = 1,  // Wake word-optimized channel
 } xu316_channel_t;
 
 /**
@@ -50,6 +56,18 @@ typedef enum {
  * @return ESP_OK on success, error code otherwise
  */
 esp_err_t xu316_init(void);
+
+/**
+ * @brief Perform a soft reset of the XU316
+ * 
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t xu316_soft_reset(void);
+
+/**
+ * @brief Dump XU316 configuration and status to log
+ */
+void xu316_dump_config(void);
 
 /**
  * @brief Deinitialize XU316 audio processor

@@ -34,7 +34,30 @@ static const char *TAG = "smart_speaker";
 
 // Recording buffer
 static uint8_t *recording_buffer = NULL;
-#define REC_ONE_SEC_SIZE (16000 * 2 * 4 * 1) // 1 second at 16kHz, stereo, 32-bit
+
+// Check if PSRAM is available at compile time
+#ifdef CONFIG_SPIRAM
+    #define REC_DURATION_MS 15000  // 15 seconds max with VAD (requires PSRAM)
+    #define REC_BUFFER_SIZE (48000 * 2 * 4 * REC_DURATION_MS / 1000) // 15 sec at 48kHz, stereo, 32-bit = 5760KB (~5.6MB)
+#else
+    #define REC_DURATION_MS 5000   // 5 seconds max without PSRAM
+    #define REC_BUFFER_SIZE (48000 * 2 * 4 * REC_DURATION_MS / 1000) // 5 sec at 48kHz, stereo, 32-bit = 1920KB
+#endif
+
+static void check_i2s_data_pin_activity(int pin, int duration_ms) {
+    ESP_LOGI(TAG, "Checking activity on GPIO %d for %d ms...", pin, duration_ms);
+    int transitions = 0;
+    int last_level = gpio_get_level((gpio_num_t)pin);
+    uint32_t start = xTaskGetTickCount();
+    while ((xTaskGetTickCount() - start) < pdMS_TO_TICKS(duration_ms)) {
+        int level = gpio_get_level((gpio_num_t)pin);
+        if (level != last_level) {
+            transitions++;
+            last_level = level;
+        }
+    }
+    ESP_LOGI(TAG, "GPIO %d transitions: %d", pin, transitions);
+}
 
 // Button callback handler
 static void button_event_handler(button_event_t event) {
@@ -63,44 +86,74 @@ static void button_event_handler(button_event_t event) {
 
             // 2. Record Audio
             if (recording_buffer == NULL) {
-                // Allocate for 1 second
-                recording_buffer = heap_caps_malloc(REC_ONE_SEC_SIZE, MALLOC_CAP_SPIRAM);
+                // Print heap info before allocation
+                ESP_LOGI(TAG, "=== Memory Status Before Allocation ===");
+                ESP_LOGI(TAG, "Free PSRAM: %lu bytes", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                ESP_LOGI(TAG, "Free internal: %lu bytes", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                ESP_LOGI(TAG, "Largest free PSRAM block: %lu bytes", heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+                ESP_LOGI(TAG, "Trying to allocate: %d bytes (%d KB) for %d ms recording",
+                         REC_BUFFER_SIZE, REC_BUFFER_SIZE / 1024, REC_DURATION_MS);
+
+                // Try to allocate in PSRAM first, then internal RAM
+                recording_buffer = heap_caps_malloc(REC_BUFFER_SIZE, MALLOC_CAP_SPIRAM);
                 if (recording_buffer == NULL) {
                     ESP_LOGW(TAG, "Failed to allocate in PSRAM, trying internal RAM...");
-                    recording_buffer = malloc(REC_ONE_SEC_SIZE);
+                    recording_buffer = malloc(REC_BUFFER_SIZE);
                 }
             }
 
             if (recording_buffer == NULL) {
-                ESP_LOGE(TAG, "Failed to allocate recording buffer");
+                ESP_LOGE(TAG, "Failed to allocate recording buffer (%d bytes = %d KB)",
+                         REC_BUFFER_SIZE, REC_BUFFER_SIZE / 1024);
+                ESP_LOGE(TAG, "=== Memory Status After Failed Allocation ===");
+                ESP_LOGE(TAG, "Free PSRAM: %lu bytes", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                ESP_LOGE(TAG, "Free internal: %lu bytes", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
                 led_blink(LED_STATUS_ERROR, 200, 200, 3);
                 led_set_color(LED_STATUS_IDLE);
                 return;
             }
 
+            ESP_LOGI(TAG, "Recording buffer allocated successfully at %p", recording_buffer);
+
             led_set_color(LED_STATUS_RECORDING);
-            ESP_LOGI(TAG, "Recording 1 second...");
+            ESP_LOGI(TAG, "Recording %d ms (target: %d bytes)...", REC_DURATION_MS, REC_BUFFER_SIZE);
             
-            // Ensure XU316 is generating clocks
-            xu316_enable_playback(true);
+            // Debug: Dump XU316 registers
+            xu316_dump_config();
+            
+            // Ensure XU316 is in correct state (unmuted)
+            // xu316_enable_playback(true); // Removed as suspected cause of recording failure
             xu316_set_mute(false);
             
+            // Check signal activity on I2S data pin
+            gpio_config_t io_conf = {};
+            io_conf.intr_type = GPIO_INTR_DISABLE;
+            io_conf.mode = GPIO_MODE_INPUT;
+            io_conf.pin_bit_mask = (1ULL << I2S_DATA_IN_PIN);
+            io_conf.pull_down_en = 0;
+            io_conf.pull_up_en = 0;
+            gpio_config(&io_conf);
+            check_i2s_data_pin_activity(I2S_DATA_IN_PIN, 50);
+            
             size_t bytes_recorded = 0;
-            ret = audio_record_sync(recording_buffer, REC_ONE_SEC_SIZE, 1000, &bytes_recorded);
+            ret = audio_record_sync(recording_buffer, REC_BUFFER_SIZE, REC_DURATION_MS, &bytes_recorded);
             if (ret != ESP_OK || bytes_recorded == 0) {
-                ESP_LOGE(TAG, "Recording failed");
+                ESP_LOGE(TAG, "Recording failed (recorded %d bytes)", bytes_recorded);
                 led_blink(LED_STATUS_ERROR, 200, 200, 3);
                 led_set_color(LED_STATUS_IDLE);
                 return;
             }
+            ESP_LOGI(TAG, "Recording finished: %d bytes captured", bytes_recorded);
 
             // 3. Playback Recorded Audio
             led_set_color(LED_STATUS_PLAYING);
             ESP_LOGI(TAG, "Playing back recorded audio (%d bytes)...", bytes_recorded);
             ret = audio_playback_buffer_sync(recording_buffer, bytes_recorded);
             if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Playback failed");
+                ESP_LOGE(TAG, "Playback failed after playing some of the %d bytes", bytes_recorded);
                 led_blink(LED_STATUS_ERROR, 200, 200, 3);
+            } else {
+                ESP_LOGI(TAG, "Playback finished: %d bytes played", bytes_recorded);
             }
 
             led_set_color(LED_STATUS_IDLE);
@@ -143,6 +196,20 @@ void app_main(void) {
     ESP_LOGI(TAG, "=== XIAO ReSpeaker Lite Smart Speaker ===");
     ESP_LOGI(TAG, "Version: %s", APP_VERSION_STRING);
     ESP_LOGI(TAG, "Phase 2: Audio Playback");
+
+    // Debug: Check PSRAM availability
+    ESP_LOGI(TAG, "=== Memory Configuration ===");
+    ESP_LOGI(TAG, "Total heap: %lu bytes", esp_get_free_heap_size());
+    ESP_LOGI(TAG, "PSRAM heap: %lu bytes", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    ESP_LOGI(TAG, "Internal heap: %lu bytes", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+
+#ifdef CONFIG_SPIRAM
+    ESP_LOGI(TAG, "SPIRAM config: ENABLED");
+    ESP_LOGI(TAG, "SPIRAM mode: %s", "OCTAL");
+    ESP_LOGI(TAG, "SPIRAM type: %s", "ESP-PSRAM64");
+#else
+    ESP_LOGW(TAG, "SPIRAM config: DISABLED - PSRAM will not work!");
+#endif
     
     // ========================================================================
     // Initialize NVS
@@ -275,12 +342,6 @@ void app_main(void) {
         ESP_LOGE(TAG, "Audio playback initialization failed: %s", esp_err_to_name(ret));
     }
     
-    // ========================================================================
-    // Phase 2 Complete
-    // ========================================================================
-    ESP_LOGI(TAG, "========================================");
-    ESP_LOGI(TAG, "Phase 2 Audio Playback Ready!");
-    ESP_LOGI(TAG, "========================================");
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "Test Instructions:");
     ESP_LOGI(TAG, "- Short press button: Play/Stop WAV file");

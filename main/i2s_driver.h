@@ -19,6 +19,13 @@ extern "C" {
 #endif
 
 /**
+ * @brief I2S driver direction (using standard i2s_dir_t)
+ */
+#ifndef I2S_DIR_DUPLEX
+#define I2S_DIR_DUPLEX (I2S_DIR_RX | I2S_DIR_TX)
+#endif
+
+/**
  * @brief I2S driver configuration structure
  */
 typedef struct {
@@ -27,6 +34,8 @@ typedef struct {
     uint8_t channels;           // Number of channels (1=Mono, 2=Stereo)
     size_t dma_buffer_count;    // Number of DMA buffers
     size_t dma_buffer_size;     // Size of each DMA buffer in frames
+    i2s_dir_t direction;        // I2S direction (I2S_DIR_TX, I2S_DIR_RX, or I2S_DIR_DUPLEX)
+    i2s_role_t role;            // I2S role (I2S_ROLE_MASTER or I2S_ROLE_SLAVE)
 } i2s_driver_config_t;
 
 /**
@@ -38,6 +47,8 @@ typedef struct {
     .channels = 2,                              \
     .dma_buffer_count = 6,                      \
     .dma_buffer_size = 512,                     \
+    .direction = I2S_DIR_DUPLEX,                \
+    .role = I2S_ROLE_SLAVE,                     \
 }
 
 /**

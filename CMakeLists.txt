@@ -6,8 +6,8 @@ cmake_minimum_required(VERSION 3.16)
 set(PARTITION_CSV_PATH ${CMAKE_SOURCE_DIR}/partitions.csv)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# "Trim" the build. Include the minimal set of components, main, and anything it depends on.
-idf_build_set_property(MINIMAL_BUILD ON)
+# Note: MINIMAL_BUILD disabled to ensure PSRAM drivers are included
+# idf_build_set_property(MINIMAL_BUILD ON)
 
 project(esp-smart-speaker)
 

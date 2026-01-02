@@ -58,9 +58,12 @@ extern "C" {
 // Audio Parameters
 // ============================================================================
 
-#define AUDIO_SAMPLE_RATE    16000  // 16kHz
+// XU316 firmware v1.1.0 outputs 48kHz stereo audio with channel optimization:
+//   - Channel 0 (Left):  ASR (Automatic Speech Recognition) optimized
+//   - Channel 1 (Right): Micro Wake Word detection optimized
+#define AUDIO_SAMPLE_RATE    48000  // 48kHz (matches XU316 firmware v1.1.0)
 #define AUDIO_BITS           32     // 32-bit
-#define AUDIO_CHANNELS       2      // Stereo
+#define AUDIO_CHANNELS       2      // Stereo (both ASR + Wake Word channels)
 
 // I2S Buffer Configuration
 #define I2S_DMA_BUF_COUNT    8
@@ -101,6 +104,22 @@ extern "C" {
 
 #define AUDIO_BUFFER_SIZE    (16 * 1024)  // 16KB audio buffer
 #define MAX_RECORDING_SIZE   (320 * 1024) // 320KB max (20 seconds at 16kHz)
+
+// ============================================================================
+// Voice Activity Detection (VAD) Configuration
+// ============================================================================
+
+// Energy threshold for voice detection (scale: 0-32767 for 16-bit, adjust for 32-bit)
+#define VAD_ENERGY_THRESHOLD       500000     // RMS energy threshold for speech detection
+
+// Minimum speech duration before we start looking for silence (ms)
+#define VAD_MIN_SPEECH_DURATION_MS 500        // Must detect speech for 500ms before considering silence
+
+// Silence duration to stop recording after speech detected (ms)
+#define VAD_SILENCE_TIMEOUT_MS     2000       // Stop after 2 seconds of silence
+
+// Number of consecutive low-energy chunks to consider as silence
+#define VAD_SILENCE_CHUNK_COUNT    10         // ~10 chunks of low energy = silence
 
 // ============================================================================
 // SPIFFS Configuration
