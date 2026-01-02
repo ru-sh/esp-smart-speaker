@@ -79,8 +79,8 @@ static void button_event_handler(button_event_t event) {
             ESP_LOGI(TAG, "Button: LONG PRESS - Volume control demo");
             // Cycle through volume levels
             static uint8_t volume_level = 0;
-            uint8_t volumes[] = {0x00, 0x10, 0x20, 0x30};  // Loud to quiet
-            const char *volume_names[] = {"MAX", "HIGH", "MEDIUM", "LOW"};
+            uint8_t volumes[] = {0x00, 0x10, 0x20, 0x30}; 
+            const char *volume_names[] = {"LOW", "MEDIUM", "HIGH", "MAX"};
             
             audio_playback_set_volume(volumes[volume_level]);
             ESP_LOGI(TAG, "Volume set to: %s (0x%02X)",

@@ -39,7 +39,7 @@ extern "C" {
 #endif
 
 #ifndef CONFIG_AIC3204_DEFAULT_VOLUME
-#define CONFIG_AIC3204_DEFAULT_VOLUME    0x10
+#define CONFIG_AIC3204_DEFAULT_VOLUME    0x20
 #endif
 
 // ============================================================================

@@ -253,27 +253,22 @@ esp_err_t aic3204_deinit(void) {
 }
 
 esp_err_t aic3204_set_volume(uint8_t volume) {
-    // Clamp volume to valid range
-    if (volume > AIC3204_VOL_MIN) {
-        volume = AIC3204_VOL_MIN;
+    // Clamp volume to valid range (0x00 to 0x7F for DAC volume)
+    // 0x00 = 0dB, 0x30 = -24dB, 0x7F = -63.5dB
+    if (volume > 0x7F) {
+        volume = 0x7F;
     }
     
-    ESP_LOGI(TAG, "Setting volume to 0x%02X", volume);
+    ESP_LOGI(TAG, "Setting volume to 0x%02X (DAC Attenuation)", volume);
     
     esp_err_t ret;
     
-    // Set headphone volume
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, volume);
+    // Set DAC Left/Right Digital Volume (Page 0, Reg 0x41/0x42)
+    // These registers provide attenuation: 0x00 = 0dB, steps of 0.5dB
+    ret = aic3204_write_register(AIC3204_PAGE_0, 0x41, volume);
     if (ret != ESP_OK) return ret;
     
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_GAIN, volume);
-    if (ret != ESP_OK) return ret;
-    
-    // Set line-out volume
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_GAIN, volume);
-    if (ret != ESP_OK) return ret;
-    
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_GAIN, volume);
+    ret = aic3204_write_register(AIC3204_PAGE_0, 0x42, volume);
     if (ret != ESP_OK) return ret;
     
     current_volume = volume;
