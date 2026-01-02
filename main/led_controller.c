@@ -8,6 +8,7 @@
 #include "led_strip.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 
 static const char *TAG = "led";
@@ -21,6 +22,7 @@ static struct {
     bool is_blinking;
     bool is_pulsing;
     TaskHandle_t effect_task;
+    SemaphoreHandle_t mutex;
 } led_state = {0};
 
 // Forward declarations
@@ -37,6 +39,13 @@ esp_err_t led_controller_init(gpio_num_t gpio_pin) {
     }
 
     ESP_LOGI(TAG, "Initializing LED on GPIO %d", gpio_pin);
+
+    // Create mutex
+    led_state.mutex = xSemaphoreCreateMutex();
+    if (led_state.mutex == NULL) {
+        ESP_LOGE(TAG, "Failed to create LED mutex");
+        return ESP_ERR_NO_MEM;
+    }
 
     // Configure LED strip
     led_strip_config_t strip_config = {
@@ -56,6 +65,8 @@ esp_err_t led_controller_init(gpio_num_t gpio_pin) {
     esp_err_t ret = led_strip_new_rmt_device(&strip_config, &rmt_config, &led_state.strip);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to create LED strip: %s", esp_err_to_name(ret));
+        vSemaphoreDelete(led_state.mutex);
+        led_state.mutex = NULL;
         return ret;
     }
 
@@ -88,14 +99,20 @@ esp_err_t led_controller_deinit(void) {
     led_stop_blink();
     led_stop_pulse();
 
+    xSemaphoreTake(led_state.mutex, portMAX_DELAY);
+
     // Turn off LED
-    led_off();
+    led_strip_clear(led_state.strip);
 
     // Delete LED strip
     if (led_state.strip) {
         led_strip_del(led_state.strip);
         led_state.strip = NULL;
     }
+
+    xSemaphoreGive(led_state.mutex);
+    vSemaphoreDelete(led_state.mutex);
+    led_state.mutex = NULL;
 
     led_state.initialized = false;
     return ESP_OK;
@@ -122,9 +139,10 @@ esp_err_t led_set_color(uint32_t rgb) {
  */
 esp_err_t led_set_rgb(uint8_t r, uint8_t g, uint8_t b) {
     if (!led_state.initialized) {
-        ESP_LOGE(TAG, "LED controller not initialized");
         return ESP_ERR_INVALID_STATE;
     }
+
+    xSemaphoreTake(led_state.mutex, portMAX_DELAY);
 
     // Apply brightness scaling
     r = (r * led_state.current_brightness) / 255;
@@ -132,19 +150,17 @@ esp_err_t led_set_rgb(uint8_t r, uint8_t g, uint8_t b) {
     b = (b * led_state.current_brightness) / 255;
 
     esp_err_t ret = led_strip_set_pixel(led_state.strip, 0, r, g, b);
-    if (ret != ESP_OK) {
-        return ret;
+    if (ret == ESP_OK) {
+        ret = led_strip_refresh(led_state.strip);
+        if (ret == ESP_OK) {
+            led_state.current_color = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+        }
     }
 
-    ret = led_strip_refresh(led_state.strip);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to refresh LED strip: %s", esp_err_to_name(ret));
-        return ret;
-    }
-    
-    led_state.current_color = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-    return ESP_OK;
+    xSemaphoreGive(led_state.mutex);
+    return ret;
 }
+
 
 /**
  * @brief Set LED brightness
@@ -169,14 +185,14 @@ esp_err_t led_off(void) {
         return ESP_ERR_INVALID_STATE;
     }
 
+    xSemaphoreTake(led_state.mutex, portMAX_DELAY);
     esp_err_t ret = led_strip_clear(led_state.strip);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to clear LED strip: %s", esp_err_to_name(ret));
-        return ret;
+    if (ret == ESP_OK) {
+        led_state.current_color = LED_COLOR_OFF;
     }
+    xSemaphoreGive(led_state.mutex);
     
-    led_state.current_color = LED_COLOR_OFF;
-    return ESP_OK;
+    return ret;
 }
 
 /**
@@ -193,25 +209,27 @@ static void led_blink_task(void *arg) {
     blink_params_t *params = (blink_params_t *)arg;
     uint32_t blinks = 0;
 
-    ESP_LOGI(TAG, "Blink task started: color=0x%06lX, on=%lu ms, off=%lu ms, count=%lu",
+    ESP_LOGD(TAG, "Blink task started: color=0x%06lX, on=%lu ms, off=%lu ms, count=%lu",
              params->rgb, params->on_ms, params->off_ms, params->count);
 
     while (led_state.is_blinking) {
         // Turn on
-        esp_err_t ret = led_set_color(params->rgb);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to set LED color in blink task");
+        led_set_color(params->rgb);
+        
+        // Wait on_ms, checking is_blinking
+        for (int i = 0; i < params->on_ms / 10 && led_state.is_blinking; i++) {
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
-        vTaskDelay(pdMS_TO_TICKS(params->on_ms));
 
         if (!led_state.is_blinking) break;
 
         // Turn off
-        ret = led_off();
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to turn off LED in blink task");
+        led_off();
+        
+        // Wait off_ms, checking is_blinking
+        for (int i = 0; i < params->off_ms / 10 && led_state.is_blinking; i++) {
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
-        vTaskDelay(pdMS_TO_TICKS(params->off_ms));
 
         blinks++;
         if (params->count > 0 && blinks >= params->count) {
@@ -230,20 +248,13 @@ static void led_blink_task(void *arg) {
  */
 esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t count) {
     if (!led_state.initialized) {
-        ESP_LOGE(TAG, "LED controller not initialized");
         return ESP_ERR_INVALID_STATE;
     }
 
-    // Stop any existing effect and wait for cleanup
+    // Stop any existing effect
     led_stop_blink();
     led_stop_pulse();
     
-    // Ensure LED is off and RMT channel is idle
-    led_off();
-    
-    // Longer delay to ensure RMT channel is fully released
-    vTaskDelay(pdMS_TO_TICKS(100));
-
     // Allocate parameters
     typedef struct {
         uint32_t rgb;
@@ -254,7 +265,6 @@ esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t coun
 
     blink_params_t *params = malloc(sizeof(blink_params_t));
     if (!params) {
-        ESP_LOGE(TAG, "Failed to allocate blink parameters");
         return ESP_ERR_NO_MEM;
     }
 
@@ -268,14 +278,13 @@ esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t coun
     BaseType_t ret = xTaskCreate(
         led_blink_task,
         "led_blink",
-        4096,  // Increased stack size to prevent overflow
+        2048,
         params,
         5,
         &led_state.effect_task
     );
 
     if (ret != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create blink task");
         led_state.is_blinking = false;
         free(params);
         return ESP_FAIL;
@@ -290,16 +299,8 @@ esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t coun
 esp_err_t led_stop_blink(void) {
     if (led_state.is_blinking) {
         led_state.is_blinking = false;
-        
-        // Wait for task to finish properly
-        TaskHandle_t task_to_wait = led_state.effect_task;
-        if (task_to_wait) {
-            // Give task time to clean up
-            for (int i = 0; i < 20 && eTaskGetState(task_to_wait) != eDeleted; i++) {
-                vTaskDelay(pdMS_TO_TICKS(10));
-            }
-            led_state.effect_task = NULL;
-        }
+        // Wait a bit for task to exit
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
     return ESP_OK;
 }
@@ -319,9 +320,9 @@ static void led_pulse_task(void *arg) {
     uint8_t g = (params->rgb >> 8) & 0xFF;
     uint8_t b = params->rgb & 0xFF;
 
-    ESP_LOGI(TAG, "Pulse task started: color=0x%06lX, period=%lu ms", params->rgb, params->period_ms);
+    ESP_LOGD(TAG, "Pulse task started: color=0x%06lX, period=%lu ms", params->rgb, params->period_ms);
 
-    const uint32_t steps = 50;
+    const uint32_t steps = 25;
     const uint32_t step_delay = params->period_ms / (steps * 2);
 
     while (led_state.is_pulsing) {
@@ -331,10 +332,7 @@ static void led_pulse_task(void *arg) {
             uint8_t scaled_r = (r * brightness) / 255;
             uint8_t scaled_g = (g * brightness) / 255;
             uint8_t scaled_b = (b * brightness) / 255;
-            esp_err_t ret = led_set_rgb(scaled_r, scaled_g, scaled_b);
-            if (ret != ESP_OK) {
-                ESP_LOGW(TAG, "Failed to set LED in pulse task (fade in)");
-            }
+            led_set_rgb(scaled_r, scaled_g, scaled_b);
             vTaskDelay(pdMS_TO_TICKS(step_delay));
         }
 
@@ -344,10 +342,7 @@ static void led_pulse_task(void *arg) {
             uint8_t scaled_r = (r * brightness) / 255;
             uint8_t scaled_g = (g * brightness) / 255;
             uint8_t scaled_b = (b * brightness) / 255;
-            esp_err_t ret = led_set_rgb(scaled_r, scaled_g, scaled_b);
-            if (ret != ESP_OK) {
-                ESP_LOGW(TAG, "Failed to set LED in pulse task (fade out)");
-            }
+            led_set_rgb(scaled_r, scaled_g, scaled_b);
             vTaskDelay(pdMS_TO_TICKS(step_delay));
         }
     }
@@ -363,20 +358,13 @@ static void led_pulse_task(void *arg) {
  */
 esp_err_t led_pulse(uint32_t rgb, uint32_t period_ms) {
     if (!led_state.initialized) {
-        ESP_LOGE(TAG, "LED controller not initialized");
         return ESP_ERR_INVALID_STATE;
     }
 
-    // Stop any existing effect and wait for cleanup
+    // Stop any existing effect
     led_stop_blink();
     led_stop_pulse();
     
-    // Ensure LED is off and RMT channel is idle
-    led_off();
-    
-    // Delay to ensure RMT channel is fully released
-    vTaskDelay(pdMS_TO_TICKS(100));
-
     // Allocate parameters
     typedef struct {
         uint32_t rgb;
@@ -385,7 +373,6 @@ esp_err_t led_pulse(uint32_t rgb, uint32_t period_ms) {
 
     pulse_params_t *params = malloc(sizeof(pulse_params_t));
     if (!params) {
-        ESP_LOGE(TAG, "Failed to allocate pulse parameters");
         return ESP_ERR_NO_MEM;
     }
 
@@ -397,14 +384,13 @@ esp_err_t led_pulse(uint32_t rgb, uint32_t period_ms) {
     BaseType_t ret = xTaskCreate(
         led_pulse_task,
         "led_pulse",
-        4096,  // Increased stack size to prevent overflow
+        2048,
         params,
         5,
         &led_state.effect_task
     );
 
     if (ret != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create pulse task");
         led_state.is_pulsing = false;
         free(params);
         return ESP_FAIL;
@@ -419,16 +405,8 @@ esp_err_t led_pulse(uint32_t rgb, uint32_t period_ms) {
 esp_err_t led_stop_pulse(void) {
     if (led_state.is_pulsing) {
         led_state.is_pulsing = false;
-        
-        // Wait for task to finish properly
-        TaskHandle_t task_to_wait = led_state.effect_task;
-        if (task_to_wait) {
-            // Give task time to clean up
-            for (int i = 0; i < 20 && eTaskGetState(task_to_wait) != eDeleted; i++) {
-                vTaskDelay(pdMS_TO_TICKS(10));
-            }
-            led_state.effect_task = NULL;
-        }
+        // Wait a bit for task to exit
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
     return ESP_OK;
 }

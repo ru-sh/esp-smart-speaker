@@ -146,8 +146,8 @@ esp_err_t xu316_set_mute(bool mute) {
     
     ESP_LOGI(TAG, "%s microphone", mute ? "Muting" : "Unmuting");
     
-    // XMOS mute: 0=mute, 1=unmute (inverted logic)
-    uint8_t value = mute ? 0 : 1;
+    // XMOS mute: 1=mute, 0=unmute
+    uint8_t value = mute ? 1 : 0;
     
     return xu316_write_bytes(XU316_RESID_AUDIO, XU316_CMD_MUTE, &value, 1);
 }

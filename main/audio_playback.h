@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "esp_err.h"
+#include "i2s_driver.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,7 @@ typedef enum {
     AUDIO_PLAYBACK_STATE_IDLE,      // Not playing
     AUDIO_PLAYBACK_STATE_PLAYING,   // Currently playing
     AUDIO_PLAYBACK_STATE_PAUSED,    // Paused
+    AUDIO_PLAYBACK_STATE_RECORDING, // Recording
     AUDIO_PLAYBACK_STATE_ERROR      // Error state
 } audio_playback_state_t;
 
@@ -48,7 +50,7 @@ typedef void (*audio_playback_callback_t)(bool success, void *user_data);
 /**
  * @brief Initialize audio playback subsystem
  * 
- * Initializes I2S output and prepares for audio playback.
+ * Initializes I2S driver and prepares for audio playback.
  * 
  * @return
  *     - ESP_OK on success
@@ -119,6 +121,32 @@ esp_err_t audio_playback_play_file_async(const char *file_path,
  *     - ESP_FAIL if playback fails
  */
 esp_err_t audio_playback_play_buffer(const uint8_t *wav_data, size_t data_size);
+
+/**
+ * @brief Record audio to buffer (synchronous)
+ * 
+ * Records audio from I2S input to the provided buffer.
+ * 
+ * @param[out] buffer Buffer to store recorded audio
+ * @param[in] buffer_size Size of the buffer in bytes
+ * @param[in] duration_ms Duration to record in milliseconds
+ * @param[out] bytes_recorded Actual bytes recorded
+ * 
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t audio_record_sync(uint8_t *buffer, size_t buffer_size, uint32_t duration_ms, size_t *bytes_recorded);
+
+/**
+ * @brief Play raw audio buffer (synchronous)
+ * 
+ * Plays raw PCM audio data (no WAV header) from a memory buffer.
+ * 
+ * @param[in] buffer Buffer containing raw PCM audio
+ * @param[in] buffer_size Size of the buffer in bytes
+ * 
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t audio_playback_buffer_sync(const uint8_t *buffer, size_t buffer_size);
 
 /**
  * @brief Stop current playback

@@ -1,13 +1,13 @@
 /**
- * @file i2s_output.h
- * @brief I2S TX operations for audio playback to AIC3204 codec
+ * @file i2s_driver.h
+ * @brief I2S driver for audio playback (TX) and recording (RX)
  * 
- * This module manages the I2S TX channel for audio playback.
+ * This module manages the I2S channel for audio playback and recording.
  * The ESP32-S3 operates as I2S SLAVE with XU316 providing clocks.
  */
 
-#ifndef I2S_OUTPUT_H
-#define I2S_OUTPUT_H
+#ifndef I2S_DRIVER_H
+#define I2S_DRIVER_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 /**
- * @brief I2S output configuration structure
+ * @brief I2S driver configuration structure
  */
 typedef struct {
     uint32_t sample_rate;       // Sample rate in Hz (e.g., 16000)
@@ -27,12 +27,12 @@ typedef struct {
     uint8_t channels;           // Number of channels (1=Mono, 2=Stereo)
     size_t dma_buffer_count;    // Number of DMA buffers
     size_t dma_buffer_size;     // Size of each DMA buffer in frames
-} i2s_output_config_t;
+} i2s_driver_config_t;
 
 /**
- * @brief Default I2S output configuration
+ * @brief Default I2S driver configuration
  */
-#define I2S_OUTPUT_DEFAULT_CONFIG() {           \
+#define I2S_DRIVER_DEFAULT_CONFIG() {           \
     .sample_rate = 16000,                       \
     .bits_per_sample = 32,                      \
     .channels = 2,                              \
@@ -41,7 +41,7 @@ typedef struct {
 }
 
 /**
- * @brief Initialize I2S TX channel for audio output
+ * @brief Initialize I2S driver (TX and RX)
  * 
  * Configures I2S in slave mode with external clock from XU316.
  * 
@@ -53,36 +53,36 @@ typedef struct {
  *     - ESP_ERR_NO_MEM if memory allocation fails
  *     - ESP_FAIL if I2S initialization fails
  */
-esp_err_t i2s_output_init(const i2s_output_config_t *config);
+esp_err_t i2s_driver_init(const i2s_driver_config_t *config);
 
 /**
- * @brief Deinitialize I2S TX channel
+ * @brief Deinitialize I2S driver
  * 
  * @return
  *     - ESP_OK on success
  *     - ESP_FAIL if deinitialization fails
  */
-esp_err_t i2s_output_deinit(void);
+esp_err_t i2s_driver_deinit(void);
 
 /**
- * @brief Start I2S TX channel
+ * @brief Start I2S driver (TX and RX)
  * 
  * @return
  *     - ESP_OK on success
  *     - ESP_ERR_INVALID_STATE if not initialized
  *     - ESP_FAIL if start fails
  */
-esp_err_t i2s_output_start(void);
+esp_err_t i2s_driver_start(void);
 
 /**
- * @brief Stop I2S TX channel
+ * @brief Stop I2S driver (TX and RX)
  * 
  * @return
  *     - ESP_OK on success
  *     - ESP_ERR_INVALID_STATE if not initialized
  *     - ESP_FAIL if stop fails
  */
-esp_err_t i2s_output_stop(void);
+esp_err_t i2s_driver_stop(void);
 
 /**
  * @brief Write audio data to I2S TX channel
@@ -100,30 +100,48 @@ esp_err_t i2s_output_stop(void);
  *     - ESP_ERR_INVALID_STATE if not initialized or not started
  *     - ESP_ERR_TIMEOUT if timeout occurs
  */
-esp_err_t i2s_output_write(const void *data, size_t size, size_t *bytes_written, uint32_t timeout_ms);
+esp_err_t i2s_driver_write(const void *data, size_t size, size_t *bytes_written, uint32_t timeout_ms);
 
 /**
- * @brief Clear I2S TX DMA buffers
+ * @brief Read audio data from I2S RX channel
  * 
- * Useful for stopping playback immediately without draining buffers.
+ * This function blocks until buffer is filled or timeout occurs.
+ * 
+ * @param[out] data Pointer to buffer to store read data
+ * @param[in] size Size of buffer in bytes
+ * @param[out] bytes_read Pointer to store actual bytes read (can be NULL)
+ * @param[in] timeout_ms Timeout in milliseconds (portMAX_DELAY for no timeout)
+ * 
+ * @return
+ *     - ESP_OK on success
+ *     - ESP_ERR_INVALID_ARG if data is NULL or size is 0
+ *     - ESP_ERR_INVALID_STATE if not initialized or not started
+ *     - ESP_ERR_TIMEOUT if timeout occurs
+ */
+esp_err_t i2s_driver_read(void *data, size_t size, size_t *bytes_read, uint32_t timeout_ms);
+
+/**
+ * @brief Clear I2S DMA buffers
+ * 
+ * Useful for stopping playback/recording immediately without draining buffers.
  * 
  * @return
  *     - ESP_OK on success
  *     - ESP_ERR_INVALID_STATE if not initialized
  */
-esp_err_t i2s_output_clear_buffer(void);
+esp_err_t i2s_driver_clear_buffer(void);
 
 /**
- * @brief Check if I2S TX is currently active
+ * @brief Check if I2S driver is currently active
  * 
  * @return
- *     - true if I2S TX is started
- *     - false if I2S TX is stopped or not initialized
+ *     - true if I2S driver is started
+ *     - false if I2S driver is stopped or not initialized
  */
-bool i2s_output_is_active(void);
+bool i2s_driver_is_active(void);
 
 /**
- * @brief Get current I2S TX configuration
+ * @brief Get current I2S driver configuration
  * 
  * @param[out] config Pointer to store current configuration
  * 
@@ -132,24 +150,10 @@ bool i2s_output_is_active(void);
  *     - ESP_ERR_INVALID_ARG if config is NULL
  *     - ESP_ERR_INVALID_STATE if not initialized
  */
-esp_err_t i2s_output_get_config(i2s_output_config_t *config);
-
-/**
- * @brief Set I2S TX sample rate
- * 
- * Note: This may not work properly in slave mode as clock is external.
- * 
- * @param[in] sample_rate New sample rate in Hz
- * 
- * @return
- *     - ESP_OK on success
- *     - ESP_ERR_INVALID_STATE if not initialized
- *     - ESP_ERR_INVALID_ARG if sample rate is invalid
- */
-esp_err_t i2s_output_set_sample_rate(uint32_t sample_rate);
+esp_err_t i2s_driver_get_config(i2s_driver_config_t *config);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // I2S_OUTPUT_H
+#endif // I2S_DRIVER_H

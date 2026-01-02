@@ -17,6 +17,7 @@
 #include "nvs_flash.h"
 #include "esp_netif.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "protocol_examples_common.h"
 
 #include "board_config.h"
@@ -31,48 +32,82 @@
 
 static const char *TAG = "smart_speaker";
 
-// Playback completion callback
-static void playback_complete_callback(bool success, void *user_data) {
-    if (success) {
-        ESP_LOGI(TAG, "Playback completed successfully");
-        led_set_color(LED_STATUS_IDLE);
-    } else {
-        ESP_LOGE(TAG, "Playback failed");
-        led_blink(LED_STATUS_ERROR, 200, 200, 3);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        led_set_color(LED_STATUS_IDLE);
-    }
-}
+// Recording buffer
+static uint8_t *recording_buffer = NULL;
+#define REC_ONE_SEC_SIZE (16000 * 2 * 4 * 1) // 1 second at 16kHz, stereo, 32-bit
 
 // Button callback handler
 static void button_event_handler(button_event_t event) {
     switch (event) {
         case BUTTON_EVENT_SHORT_PRESS:
-            ESP_LOGI(TAG, "Button: SHORT PRESS - Playing audio");
+            ESP_LOGI(TAG, "Button: SHORT PRESS - Starting Interaction");
             
-            // Check if already playing
-            if (audio_playback_is_playing()) {
-                ESP_LOGW(TAG, "Already playing, stopping...");
+            // Check if busy
+            if (audio_playback_get_state() != AUDIO_PLAYBACK_STATE_IDLE) {
+                ESP_LOGW(TAG, "System busy, stopping...");
                 audio_playback_stop();
                 led_set_color(LED_STATUS_IDLE);
-            } else {
-                // Set LED to playing status
-                led_set_color(LED_STATUS_PLAYING);
-                
-                // Play WAV file asynchronously
-                esp_err_t ret = audio_playback_play_file_async(
-                    CONFIG_WAV_FILE_PATH,
-                    playback_complete_callback,
-                    NULL
-                );
-                
-                if (ret != ESP_OK) {
-                    ESP_LOGE(TAG, "Failed to start playback: %s", esp_err_to_name(ret));
-                    led_blink(LED_STATUS_ERROR, 200, 200, 3);
-                    vTaskDelay(pdMS_TO_TICKS(1000));
-                    led_set_color(LED_STATUS_IDLE);
+                return;
+            }
+
+            // 1. Play Notification
+            led_set_color(LED_STATUS_PLAYING);
+            ESP_LOGI(TAG, "Playing notification...");
+            esp_err_t ret = audio_playback_play_file(CONFIG_WAV_FILE_PATH);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to play notification");
+                led_blink(LED_STATUS_ERROR, 200, 200, 3);
+                led_set_color(LED_STATUS_IDLE);
+                return;
+            }
+
+            // 2. Record Audio
+            if (recording_buffer == NULL) {
+                // Allocate for 1 second
+                recording_buffer = heap_caps_malloc(REC_ONE_SEC_SIZE, MALLOC_CAP_SPIRAM);
+                if (recording_buffer == NULL) {
+                    ESP_LOGW(TAG, "Failed to allocate in PSRAM, trying internal RAM...");
+                    recording_buffer = malloc(REC_ONE_SEC_SIZE);
                 }
             }
+
+            if (recording_buffer == NULL) {
+                ESP_LOGE(TAG, "Failed to allocate recording buffer");
+                led_blink(LED_STATUS_ERROR, 200, 200, 3);
+                led_set_color(LED_STATUS_IDLE);
+                return;
+            }
+
+            led_set_color(LED_STATUS_RECORDING);
+            ESP_LOGI(TAG, "Recording 1 second...");
+            
+            // Ensure XU316 is generating clocks
+            xu316_enable_playback(true);
+            xu316_set_mute(false);
+            
+            size_t bytes_recorded = 0;
+            ret = audio_record_sync(recording_buffer, REC_ONE_SEC_SIZE, 1000, &bytes_recorded);
+            if (ret != ESP_OK || bytes_recorded == 0) {
+                ESP_LOGE(TAG, "Recording failed");
+                led_blink(LED_STATUS_ERROR, 200, 200, 3);
+                led_set_color(LED_STATUS_IDLE);
+                return;
+            }
+
+            // 3. Playback Recorded Audio
+            led_set_color(LED_STATUS_PLAYING);
+            ESP_LOGI(TAG, "Playing back recorded audio (%d bytes)...", bytes_recorded);
+            ret = audio_playback_buffer_sync(recording_buffer, bytes_recorded);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Playback failed");
+                led_blink(LED_STATUS_ERROR, 200, 200, 3);
+            }
+
+            led_set_color(LED_STATUS_IDLE);
+            ESP_LOGI(TAG, "Interaction complete");
+            
+            // Ensure I2S is stopped and cleaned up
+            audio_playback_stop();
             break;
 
         case BUTTON_EVENT_LONG_PRESS:

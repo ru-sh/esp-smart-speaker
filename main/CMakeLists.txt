@@ -7,7 +7,7 @@ else()
 endif()
 
 idf_component_register(
-        SRCS "main.c"
+        SRCS "i2s_driver.c" "main.c"
         "${tcp_client_ip}"
         "filesystem_manager.c"
         "i2c_manager.c"
@@ -16,7 +16,7 @@ idf_component_register(
         "button_handler.c"
         "led_controller.c"
         "wav_decoder.c"
-        "i2s_output.c"
+        "i2s_driver.c"
         "audio_playback.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES

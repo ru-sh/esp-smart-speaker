@@ -1,11 +1,11 @@
 /**
  * @file audio_playback.c
- * @brief Audio playback management implementation
+ * @brief Audio playback and recording management implementation
  */
 
 #include "audio_playback.h"
 #include "wav_decoder.h"
-#include "i2s_output.h"
+#include "i2s_driver.h"
 #include "filesystem_manager.h"
 #include "aic3204_driver.h"
 #include "board_config.h"
@@ -99,24 +99,24 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
     }
     
     // Configure I2S for this WAV file
-    i2s_output_config_t i2s_cfg = I2S_OUTPUT_DEFAULT_CONFIG();
+    i2s_driver_config_t i2s_cfg = I2S_DRIVER_DEFAULT_CONFIG();
     i2s_cfg.sample_rate = wav_info.sample_rate;
     i2s_cfg.channels = wav_info.num_channels;
     
     // Note: We use 32-bit I2S regardless of WAV bit depth
     i2s_cfg.bits_per_sample = 32;
     
-    ret = i2s_output_init(&i2s_cfg);
+    ret = i2s_driver_init(&i2s_cfg);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2S output");
+        ESP_LOGE(TAG, "Failed to initialize I2S driver");
         return ret;
     }
     
     // Start I2S
-    ret = i2s_output_start();
+    ret = i2s_driver_start();
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to start I2S output");
-        i2s_output_deinit();
+        ESP_LOGE(TAG, "Failed to start I2S driver");
+        i2s_driver_deinit();
         return ret;
     }
     
@@ -131,8 +131,8 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
                                                      MALLOC_CAP_DMA);
         if (convert_buffer == NULL) {
             ESP_LOGE(TAG, "Failed to allocate conversion buffer");
-            i2s_output_stop();
-            i2s_output_deinit();
+            i2s_driver_stop();
+            i2s_driver_deinit();
             return ESP_ERR_NO_MEM;
         }
         
@@ -150,7 +150,7 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
             
             // Write to I2S
             size_t bytes_written;
-            ret = i2s_output_write(convert_buffer, num_samples * sizeof(int32_t), 
+            ret = i2s_driver_write(convert_buffer, num_samples * sizeof(int32_t), 
                                    &bytes_written, 1000);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to write to I2S");
@@ -178,7 +178,7 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
             
             // Write to I2S
             size_t bytes_written;
-            ret = i2s_output_write(audio_data + offset, chunk_size, &bytes_written, 1000);
+            ret = i2s_driver_write(audio_data + offset, chunk_size, &bytes_written, 1000);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to write to I2S");
                 playback_stats.buffer_underruns++;
@@ -195,14 +195,13 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
     } else {
         ESP_LOGE(TAG, "Unsupported bit depth: %d (only 16 and 32 supported)", 
                  wav_info.bits_per_sample);
-        i2s_output_stop();
-        i2s_output_deinit();
+        i2s_driver_stop();
+        i2s_driver_deinit();
         return ESP_ERR_NOT_SUPPORTED;
     }
     
-    // Stop I2S
-    i2s_output_stop();
-    i2s_output_deinit();
+    // Do NOT stop I2S here to allow continuous operation (e.g. record immediately after)
+    // i2s_driver_stop();
     
     playback_stats.files_played++;
     
@@ -497,8 +496,8 @@ esp_err_t audio_playback_stop(void) {
     set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
     
     // Stop I2S and clear buffers
-    i2s_output_stop();
-    i2s_output_clear_buffer();
+    i2s_driver_stop();
+    i2s_driver_clear_buffer();
     
     return ESP_OK;
 }
@@ -517,7 +516,7 @@ esp_err_t audio_playback_pause(void) {
     ESP_LOGI(TAG, "Pausing playback");
     
     set_playback_state(AUDIO_PLAYBACK_STATE_PAUSED);
-    i2s_output_stop();
+    i2s_driver_stop();
     
     return ESP_OK;
 }
@@ -536,7 +535,7 @@ esp_err_t audio_playback_resume(void) {
     ESP_LOGI(TAG, "Resuming playback");
     
     set_playback_state(AUDIO_PLAYBACK_STATE_PLAYING);
-    i2s_output_start();
+    i2s_driver_start();
     
     return ESP_OK;
 }
@@ -580,4 +579,149 @@ void audio_playback_reset_stats(void) {
 
 esp_err_t audio_playback_set_volume(uint8_t volume) {
     return aic3204_set_volume(volume);
+}
+
+esp_err_t audio_record_sync(uint8_t *buffer, size_t buffer_size, uint32_t duration_ms, size_t *bytes_recorded) {
+    if (!is_initialized) {
+        ESP_LOGE(TAG, "Not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (buffer == NULL || buffer_size == 0 || bytes_recorded == NULL) {
+        ESP_LOGE(TAG, "Invalid arguments");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    if (get_playback_state() != AUDIO_PLAYBACK_STATE_IDLE) {
+        ESP_LOGE(TAG, "Audio system busy");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    set_playback_state(AUDIO_PLAYBACK_STATE_RECORDING);
+    ESP_LOGI(TAG, "Starting recording: %lu ms", duration_ms);
+    
+    // Configure I2S for recording (32-bit stereo 16kHz)
+    i2s_driver_config_t i2s_cfg = I2S_DRIVER_DEFAULT_CONFIG();
+    i2s_cfg.sample_rate = 16000;
+    i2s_cfg.channels = 2;
+    i2s_cfg.bits_per_sample = 32;
+    
+    esp_err_t ret = i2s_driver_init(&i2s_cfg);
+    if (ret != ESP_OK) {
+        set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+        return ret;
+    }
+    
+    ret = i2s_driver_start();
+    if (ret != ESP_OK) {
+        set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+        return ret;
+    }
+    
+    // Give some time for clocks to stabilize
+    vTaskDelay(pdMS_TO_TICKS(50));
+    
+    size_t total_read = 0;
+    uint32_t start_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    uint32_t timeout_ms = duration_ms + 1000; // Allow extra time for overhead/sync
+    
+    while ((xTaskGetTickCount() * portTICK_PERIOD_MS - start_time) < timeout_ms && 
+           total_read < buffer_size) {
+        
+        size_t chunk_size = (buffer_size - total_read) > PLAYBACK_CHUNK_SIZE ? 
+                            PLAYBACK_CHUNK_SIZE : (buffer_size - total_read);
+        
+        size_t bytes_read = 0;
+        ret = i2s_driver_read(buffer + total_read, chunk_size, &bytes_read, 100);
+        
+        if (ret == ESP_OK) {
+            total_read += bytes_read;
+        } else if (ret == ESP_ERR_TIMEOUT) {
+            // Just continue, but maybe log periodically
+            static uint32_t last_log = 0;
+            if (xTaskGetTickCount() - last_log > pdMS_TO_TICKS(500)) {
+                ESP_LOGD(TAG, "Recording: still waiting for data (timeout)...");
+                last_log = xTaskGetTickCount();
+            }
+        } else {
+            ESP_LOGE(TAG, "I2S read failed: %s", esp_err_to_name(ret));
+            break;
+        }
+    }
+    
+    *bytes_recorded = total_read;
+    if (total_read < buffer_size) {
+        ESP_LOGW(TAG, "Recording partial: %d/%d bytes", total_read, buffer_size);
+    } else {
+        ESP_LOGI(TAG, "Recording completed: %d bytes", total_read);
+    }
+    
+    // Do NOT stop I2S here
+    // i2s_driver_stop();
+    
+    set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+    return ESP_OK;
+}
+
+esp_err_t audio_playback_buffer_sync(const uint8_t *buffer, size_t buffer_size) {
+    if (!is_initialized) {
+        ESP_LOGE(TAG, "Not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (buffer == NULL || buffer_size == 0) {
+        ESP_LOGE(TAG, "Invalid arguments");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    if (get_playback_state() != AUDIO_PLAYBACK_STATE_IDLE) {
+        ESP_LOGE(TAG, "Audio system busy");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    set_playback_state(AUDIO_PLAYBACK_STATE_PLAYING);
+    ESP_LOGI(TAG, "Playing buffer sync: %d bytes", buffer_size);
+    
+    // Configure I2S for playback (assuming 32-bit stereo 16kHz matching recording)
+    i2s_driver_config_t i2s_cfg = I2S_DRIVER_DEFAULT_CONFIG();
+    i2s_cfg.sample_rate = 16000;
+    i2s_cfg.channels = 2;
+    i2s_cfg.bits_per_sample = 32;
+    
+    esp_err_t ret = i2s_driver_init(&i2s_cfg);
+    if (ret != ESP_OK) {
+        set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+        return ret;
+    }
+    
+    ret = i2s_driver_start();
+    if (ret != ESP_OK) {
+        i2s_driver_deinit();
+        set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+        return ret;
+    }
+    
+    size_t offset = 0;
+    while (offset < buffer_size) {
+        size_t chunk_size = (buffer_size - offset) > PLAYBACK_CHUNK_SIZE ? 
+                            PLAYBACK_CHUNK_SIZE : (buffer_size - offset);
+        
+        size_t bytes_written;
+        ret = i2s_driver_write(buffer + offset, chunk_size, &bytes_written, 1000);
+        
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "I2S write failed: %s", esp_err_to_name(ret));
+            break;
+        }
+        
+        offset += bytes_written;
+    }
+    
+    ESP_LOGI(TAG, "Playback completed");
+    
+    // Do NOT stop I2S here
+    // i2s_driver_stop();
+    
+    set_playback_state(AUDIO_PLAYBACK_STATE_IDLE);
+    return ESP_OK;
 }
