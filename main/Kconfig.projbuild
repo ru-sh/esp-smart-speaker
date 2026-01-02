@@ -1,0 +1,49 @@
+menu "Smart Speaker Configuration"
+
+    config AUDIO_SAMPLE_RATE
+        int "Audio Sample Rate (Hz)"
+        default 16000
+        help
+            Sample rate for audio (16000 recommended for voice)
+
+    config RECORDING_DURATION_SEC
+        int "Max Recording Duration (seconds)"
+        default 10
+        range 1 60
+        help
+            Maximum duration for audio recording in seconds
+
+    config WAV_FILE_PATH
+        string "Default WAV File Path"
+        default "/spiffs/notification.wav"
+        help
+            Path to the default WAV file to play
+
+    config AIC3204_DEFAULT_VOLUME
+        hex "Default Volume Level"
+        default 0x10
+        range 0x00 0x3F
+        help
+            Default volume level for AIC3204 codec
+            0x00 = loudest, 0x3F = quietest
+
+    config TCP_SERVER_IP
+        string "TCP Server IP Address"
+        default "192.168.1.100"
+        help
+            IP address of the TCP server for audio transmission
+
+    config TCP_SERVER_PORT
+        int "TCP Server Port"
+        default 3333
+        range 1 65535
+        help
+            Port number of the TCP server
+
+    config ENABLE_AUDIO_DEBUG
+        bool "Enable Audio Debug Logging"
+        default n
+        help
+            Enable detailed debug logging for audio operations
+
+endmenu

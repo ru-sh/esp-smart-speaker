@@ -1,0 +1,187 @@
+/**
+ * @file xu316_driver.c
+ * @brief XMOS XU316 Audio Processor Driver Implementation
+ */
+
+#include "xu316_driver.h"
+#include "i2c_manager.h"
+#include "board_config.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <string.h>
+
+static const char *TAG = "xu316";
+static bool xu316_initialized = false;
+
+// XMOS Resource IDs
+#define XU316_RESID_CONTROL     0xF0
+#define XU316_RESID_AUDIO       0xF1
+
+// XMOS Commands
+#define XU316_CMD_VERSION       0xD8  // Get firmware version
+#define XU316_CMD_MUTE          0x10  // Mute control
+#define XU316_CMD_VNR           0x80  // Voice Noise Reduction value
+#define XU316_CMD_MUTE_STATUS   0x81  // Mute status
+
+esp_err_t xu316_write_bytes(uint8_t resid, uint8_t cmd, const uint8_t *data, uint8_t len) {
+    if (data == NULL && len > 0) {
+        ESP_LOGE(TAG, "Invalid parameters");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // XMOS I2C protocol: [resid][cmd][len][data...]
+    uint8_t buffer[256];
+    buffer[0] = resid;
+    buffer[1] = cmd;
+    buffer[2] = len;
+    
+    if (len > 0) {
+        memcpy(&buffer[3], data, len);
+    }
+    
+    return i2c_manager_write(XU316_I2C_ADDR, buffer, len + 3);
+}
+
+esp_err_t xu316_read_bytes(uint8_t resid, uint8_t cmd, uint8_t *data, uint8_t len) {
+    if (data == NULL || len == 0) {
+        ESP_LOGE(TAG, "Invalid parameters");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // XMOS I2C protocol: Write [resid][cmd|0x80][len+1], then read [status][data...]
+    uint8_t write_buf[3] = {resid, cmd | 0x80, len + 1};  // Set read bit
+    
+    esp_err_t ret = i2c_manager_write(XU316_I2C_ADDR, write_buf, 3);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to write read command");
+        return ret;
+    }
+    
+    // Small delay for XU316 to prepare data
+    vTaskDelay(pdMS_TO_TICKS(5));
+    
+    uint8_t read_buf[256];
+    ret = i2c_manager_read(XU316_I2C_ADDR, read_buf, len + 1);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to read data");
+        return ret;
+    }
+    
+    // Copy data (skip status byte)
+    memcpy(data, &read_buf[1], len);
+    
+    return ESP_OK;
+}
+
+esp_err_t xu316_init(void) {
+    if (xu316_initialized) {
+        ESP_LOGW(TAG, "XU316 already initialized");
+        return ESP_OK;
+    }
+    
+    ESP_LOGI(TAG, "Initializing XU316 audio processor");
+    
+    // Read firmware version to verify communication
+    xu316_version_t version;
+    esp_err_t ret = xu316_get_version(&version);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "XU316 Firmware: v%d.%d.%d", version.major, version.minor, version.patch);
+        xu316_initialized = true;
+    } else {
+        ESP_LOGE(TAG, "Failed to communicate with XU316");
+        return ret;
+    }
+    
+    // Unmute by default
+    ret = xu316_set_mute(false);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to unmute XU316");
+    }
+    
+    ESP_LOGI(TAG, "XU316 initialized successfully");
+    return ESP_OK;
+}
+
+esp_err_t xu316_deinit(void) {
+    if (!xu316_initialized) {
+        ESP_LOGW(TAG, "XU316 not initialized");
+        return ESP_OK;
+    }
+    
+    // Mute before deinit
+    xu316_set_mute(true);
+    
+    xu316_initialized = false;
+    ESP_LOGI(TAG, "XU316 deinitialized");
+    
+    return ESP_OK;
+}
+
+esp_err_t xu316_set_mute(bool mute) {
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    ESP_LOGI(TAG, "%s microphone", mute ? "Muting" : "Unmuting");
+    
+    // XMOS mute: 0=mute, 1=unmute (inverted logic)
+    uint8_t value = mute ? 0 : 1;
+    
+    return xu316_write_bytes(XU316_RESID_AUDIO, XU316_CMD_MUTE, &value, 1);
+}
+
+esp_err_t xu316_get_mute(bool *mute) {
+    if (mute == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    uint8_t status;
+    esp_err_t ret = xu316_read_bytes(XU316_RESID_AUDIO, XU316_CMD_MUTE_STATUS, &status, 1);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    
+    // XMOS status: 1=muted, 0=unmuted
+    *mute = (status == 1);
+    
+    return ESP_OK;
+}
+
+esp_err_t xu316_get_vnr(uint8_t *vnr_value) {
+    if (vnr_value == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    return xu316_read_bytes(XU316_RESID_AUDIO, XU316_CMD_VNR, vnr_value, 1);
+}
+
+esp_err_t xu316_get_version(xu316_version_t *version) {
+    if (version == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    uint8_t ver_data[3];
+    esp_err_t ret = xu316_read_bytes(XU316_RESID_CONTROL, XU316_CMD_VERSION, ver_data, 3);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to read firmware version");
+        return ret;
+    }
+    
+    version->major = ver_data[0];
+    version->minor = ver_data[1];
+    version->patch = ver_data[2];
+    
+    return ESP_OK;
+}
