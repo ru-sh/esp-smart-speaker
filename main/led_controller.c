@@ -226,6 +226,9 @@ esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t coun
     // Stop any existing effect
     led_stop_blink();
     led_stop_pulse();
+    
+    // Small delay to ensure previous task has fully cleaned up
+    vTaskDelay(pdMS_TO_TICKS(50));
 
     // Allocate parameters
     typedef struct {
@@ -251,7 +254,7 @@ esp_err_t led_blink(uint32_t rgb, uint32_t on_ms, uint32_t off_ms, uint32_t coun
     BaseType_t ret = xTaskCreate(
         led_blink_task,
         "led_blink",
-        2048,
+        4096,  // Increased stack size to prevent overflow
         params,
         5,
         &led_state.effect_task
@@ -274,9 +277,13 @@ esp_err_t led_stop_blink(void) {
     if (led_state.is_blinking) {
         led_state.is_blinking = false;
         
-        // Wait for task to finish
-        if (led_state.effect_task) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+        // Wait for task to finish properly
+        TaskHandle_t task_to_wait = led_state.effect_task;
+        if (task_to_wait) {
+            // Give task time to clean up
+            for (int i = 0; i < 20 && eTaskGetState(task_to_wait) != eDeleted; i++) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
             led_state.effect_task = NULL;
         }
     }
@@ -364,7 +371,7 @@ esp_err_t led_pulse(uint32_t rgb, uint32_t period_ms) {
     BaseType_t ret = xTaskCreate(
         led_pulse_task,
         "led_pulse",
-        2048,
+        4096,  // Increased stack size to prevent overflow
         params,
         5,
         &led_state.effect_task
@@ -387,9 +394,13 @@ esp_err_t led_stop_pulse(void) {
     if (led_state.is_pulsing) {
         led_state.is_pulsing = false;
         
-        // Wait for task to finish
-        if (led_state.effect_task) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+        // Wait for task to finish properly
+        TaskHandle_t task_to_wait = led_state.effect_task;
+        if (task_to_wait) {
+            // Give task time to clean up
+            for (int i = 0; i < 20 && eTaskGetState(task_to_wait) != eDeleted; i++) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
             led_state.effect_task = NULL;
         }
     }

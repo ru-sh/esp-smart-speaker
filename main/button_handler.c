@@ -66,7 +66,7 @@ esp_err_t button_handler_init(gpio_num_t gpio_num) {
     BaseType_t task_ret = xTaskCreate(
         button_task,
         "button_task",
-        2048,
+        4096,  // Increased stack size to prevent overflow
         NULL,
         5,
         &button_state.button_task
