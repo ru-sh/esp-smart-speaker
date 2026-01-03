@@ -21,6 +21,56 @@ This project implements a smart speaker application on the XIAO ReSpeaker Lite b
 - **WS2812 RGB LED**: GPIO1 - status indication
 - **User Button**: GPIO3 (D3) - user interaction
 
+## Board Architecture and Connections
+
+### 1. XIAO ESP32 S3 Connections
+The main microcontroller (XIAO ESP32 S3) manages communication and I/O:
+- **Left Side (Pins 1–7):**
+  - Pin 1 (XIAO_WS2812): RGB LED control signal.
+  - Pin 2 (XU316_RST): XU316 Reset signal.
+  - Pin 3 (XIAO_D2): Connected to USR button (via BUT_A).
+  - Pin 4 (XIAO_D3): Digital I/O.
+  - Pin 5 (I2C_SDA): I2C Data (4.7kΩ pull-up to 3.3V).
+  - Pin 6 (I2C_SCL): I2C Clock (4.7kΩ pull-up to 3.3V).
+  - Pin 7 (DIN): Connected to I2S_DIN_SEC (via R36).
+- **Right Side (Pins 8–14):**
+  - Pin 8 (DOUT): Connected to I2S_DIN_XIAO.
+  - Pin 9 (I2S_LRCK): I2S Word Select.
+  - Pin 10 (I2S_BCLK): I2S Bit Clock.
+  - Pin 11 (I2S_MCLK): I2S Master Clock.
+  - Pin 12 (3V3): +3.3V power rail.
+  - Pin 13 (GND): Ground.
+  - Pin 14 (5V): +5V power rail.
+
+### 2. System Architecture
+
+#### Power Management
+- **USB Powered:**
+  - **Main 5V Rail:** Powers the MCU and Audio Amplifier (NS4830) via a diode. Feeds the 5V -> 3.3V DC/DC Converter.
+  - **3.3V Rail:** Powers the DSP (XU316), DAC (AIC3204), and downstream regulators.
+  - **1.8V Rail:** Derived from 3.3V; powers DSP and DAC.
+  - **0.9V Rail:** Derived from 3.3V; powers DSP core.
+
+#### Audio Processing & Output
+- **DSP (XU316):** Central audio processing unit. Receives USB data, handles routing to/from DAC and Mic. Clocked by an external 24MHz crystal.
+- **DAC (TLV320AIC3204):** Stereo codec. Receives I2S from DSP, converts to analog.
+- **Amplifier (NS4830):** Amplifies analog signal from DAC for the Speaker Header.
+
+#### Audio Input & Hardware Mute
+- **Microphone (MSM261D3526H1CPM):** Captured audio is routed through a hardware mute circuit.
+- **Hardware Mute Logic:**
+  - A physical button toggles a **D Flip-Flop (SN74AUP1G74)**.
+  - The flip-flop state controls switches that interrupt the signal path between the Mic, the **Buffer (SN74LVC125)**, and the DSP, ensuring a true hardware-level disconnect.
+
+### 3. Expansion Connector
+- Pin 1: +3.3V
+- Pin 2: GND
+- Pin 3: BUT_A (USR Button signal)
+- Pin 4: XIAO_D2
+- Pin 5: XIAO_D3
+- Pin 6: GND
+*Note: Pin 3 (BUT_A) and Pin 4 (XIAO_D2) are connected to route the USR button signal to ESP32-S3 pin D2.*
+
 ## Current Implementation Status
 
 ### ✅ Phase 1: Basic Infrastructure (COMPLETE)
@@ -194,6 +244,21 @@ Edit [`main/board_config.h`](main/board_config.h):
 |--------|---------|-------------|
 | AIC3204 | 0x18 | TLV320AIC3204 Audio Codec |
 | XU316 | 0x42 | XMOS Audio Processor |
+
+## Audio Output and Jack Detection
+
+By default, the ReSpeaker Lite outputs audio via the speaker connected to the JST 2-pin connector (JST speaker). When an external headphone or speaker is plugged into the 3.5mm Jack, the audio output can be switched to the external device.
+
+### Hardware Implementation
+- **AUDIO_PA_EN**: This pin is set to HIGH by the XMOS XU316 by default, enabling the onboard power amplifier. Users can control this pin via the I2C interface (RESID 241, CMD 0x10).
+- **MICDET**: The 3.5mm jack includes a MICDET pin that is connected to GND when the jack is empty and is floating when a plug is fully engaged.
+- **Note**: The MICDET pin is **NOT** connected to the ESP32-S3. Automatic switching must be handled by the application logic or user interaction if detection is implemented via other means (e.g., through the codec).
+
+### Software Control (AIC3204)
+The audio output path is controlled by configuring the TLV320AIC3204 codec:
+- **JST Speaker (LOL/LOR)**: Write `0x40` to Page 1, Registers `0x12` (LOL) and `0x13` (LOR) to disable/mute.
+- **3.5mm Jack (HPL/HPR)**: Write `0x40` to Page 1, Registers `0x10` (HPL) and `0x11` (HPR) to disable/mute.
+- To enable an output, write `0x00` (0dB gain) or the desired gain value to these registers.
 
 ## LED Status Indicators
 

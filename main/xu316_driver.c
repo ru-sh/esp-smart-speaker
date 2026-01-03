@@ -28,6 +28,7 @@ static bool xu316_initialized = false;
 #define XU316_CMD_PIPELINE_CH0  0x30  // Pipeline stage for channel 0
 #define XU316_CMD_PIPELINE_CH1  0x40  // Pipeline stage for channel 1
 #define XU316_CMD_PLAYBACK_EN   0x90  // Enable/disable playback mode
+#define XU316_CMD_PA_EN         0x10  // Control AUDIO_PA_EN pin (on RESID 0xF1)
 
 esp_err_t xu316_write_bytes(uint8_t resid, uint8_t cmd, const uint8_t *data, uint8_t len) {
     if (data == NULL && len > 0) {
@@ -308,4 +309,18 @@ esp_err_t xu316_enable_playback(bool enable) {
     uint8_t value = enable ? 1 : 0;
     
     return xu316_write_bytes(XU316_RESID_AUDIO, XU316_CMD_PLAYBACK_EN, &value, 1);
+}
+
+esp_err_t xu316_enable_pa(bool enable) {
+    if (!xu316_initialized) {
+        ESP_LOGE(TAG, "XU316 not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    ESP_LOGI(TAG, "%s Power Amplifier (PA)", enable ? "Enabling" : "Disabling");
+    
+    // Value: 1=High (Enable), 0=Low (Disable)
+    uint8_t value = enable ? 1 : 0;
+    
+    return xu316_write_bytes(XU316_RESID_AUDIO, XU316_CMD_PA_EN, &value, 1);
 }

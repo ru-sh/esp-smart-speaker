@@ -55,15 +55,6 @@ extern "C" {
 #define BUTTON_LONG_PRESS_MS 1000
 
 // ============================================================================
-// Audio Jack Detection
-// ============================================================================
-
-// MICDET pin - connected to GND when jack is empty, floating when jack is plugged in
-// TODO: Verify this GPIO assignment with hardware documentation
-#define AUDIO_JACK_DETECT_PIN GPIO_NUM_10   // MICDET pin for 3.5mm jack detection
-#define JACK_DEBOUNCE_MS      100           // Debounce time for jack detection
-
-// ============================================================================
 // Audio Parameters
 // ============================================================================
 

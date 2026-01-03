@@ -290,6 +290,13 @@ void app_main(void) {
         if (xu316_get_vnr(&vnr_value) == ESP_OK) {
             ESP_LOGI(TAG, "XU316 VNR value: %d", vnr_value);
         }
+
+        // Enable Power Amplifier (PA)
+        ESP_LOGI(TAG, "Enabling Power Amplifier...");
+        ret = xu316_enable_pa(true);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to enable PA: %s", esp_err_to_name(ret));
+        }
     } else {
         ESP_LOGW(TAG, "XU316 initialization failed: %s", esp_err_to_name(ret));
     }
@@ -345,9 +352,10 @@ void app_main(void) {
     // ========================================================================
     // Configure Audio Output (Speaker by default)
     // ========================================================================
-    // Note: MICDET pin is not connected on this board, jack detection disabled
-    // Manually configure audio output to speaker (JST connector)
-    ESP_LOGI(TAG, "Configuring audio output to speaker (JST connector)...");
+    // Note: MICDET pin is not connected to ESP32 on this board.
+    // Audio output is manually configured to both speaker (JST) and headphones (3.5mm)
+    // for this demonstration, or can be toggled via software.
+    ESP_LOGI(TAG, "Configuring audio output path...");
 
     ret = aic3204_enable_speaker_output(true);
     if (ret != ESP_OK) {

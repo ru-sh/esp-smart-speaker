@@ -135,6 +135,16 @@ esp_err_t xu316_get_pipeline_stage(xu316_channel_t channel, xu316_pipeline_stage
 esp_err_t xu316_enable_playback(bool enable);
 
 /**
+ * @brief Enable/Disable Power Amplifier (PA) on ReSpeaker Lite
+ * 
+ * Controls the AUDIO_PA_EN pin via XU316 (RESID 241, CMD 0x10)
+ * 
+ * @param enable true to enable PA (High), false to disable (Low)
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t xu316_enable_pa(bool enable);
+
+/**
  * @brief Read XU316 register (generic)
  * 
  * @param resid Resource ID

@@ -49,6 +49,7 @@ static bool codec_initialized = false;
 #define AIC3204_LOR_GAIN        0x13
 #define AIC3204_HP_DRIVER       0x1F
 #define AIC3204_SPK_AMP         0x20
+#define AIC3204_OUT_PWR_CTRL    0x09
 
 esp_err_t aic3204_write_register(uint8_t page, uint8_t reg, uint8_t value) {
     esp_err_t ret;
@@ -207,12 +208,13 @@ esp_err_t aic3204_init(void) {
     ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_GAIN, 0x00);  // 0dB gain, unmuted
     if (ret != ESP_OK) return ret;
     
-    // Power up HP drivers
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HP_DRIVER, 0xC6);  // Power up HPL and HPR drivers
+    // Power up HP and Line-out drivers
+    // Register 0x09: Bit 3=LOL, Bit 2=LOR, Bit 1=HPL, Bit 0=HPR
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_OUT_PWR_CTRL, 0x0F); // Power up ALL
     if (ret != ESP_OK) return ret;
-    
-    // Power up Line-out drivers
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, 0x06);  // Power up LOL and LOR
+
+    // Configure HPL/HPR short circuit protection/config
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HP_DRIVER, 0xC6);
     if (ret != ESP_OK) return ret;
     
     // Small delay for analog settling
@@ -311,13 +313,14 @@ esp_err_t aic3204_set_power(bool power_up) {
         esp_err_t ret = aic3204_write_register(AIC3204_PAGE_0, 0x3F, 0x00);
         if (ret != ESP_OK) return ret;
 
-        // Power down HP and Line-out
-        ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HP_DRIVER, 0x00);
-        if (ret != ESP_OK) return ret;
-
-        ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, 0x00);
-        if (ret != ESP_OK) return ret;
-
+                // Power down HP and Line-out
+                ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_OUT_PWR_CTRL, 0x00);
+                if (ret != ESP_OK) return ret;
+                
+                // Power down Speaker Amp
+                ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, 0x00);
+                if (ret != ESP_OK) return ret;
+                
         return ESP_OK;
     }
 }
@@ -325,12 +328,32 @@ esp_err_t aic3204_set_power(bool power_up) {
 esp_err_t aic3204_enable_headphone_output(bool enable) {
     ESP_LOGI(TAG, "%s headphone output (3.5mm jack)", enable ? "Enabling" : "Disabling");
 
-    // Page 1, Registers 0x10 (HPL_GAIN) and 0x11 (HPR_GAIN)
+    // 1. Manage Power (Page 1, Reg 0x09)
+    uint8_t pwr;
+    esp_err_t ret = aic3204_read_register(AIC3204_PAGE_1, AIC3204_OUT_PWR_CTRL, &pwr);
+    if (ret != ESP_OK) return ret;
+
+    if (enable) {
+        pwr |= 0x03; // Power up HPL (bit 1) and HPR (bit 0)
+        
+        // Ensure routing is set (DAC_L -> HPL, DAC_R -> HPR)
+        ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_ROUTE, 0x08);
+        if (ret != ESP_OK) return ret;
+        ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_ROUTE, 0x08);
+        if (ret != ESP_OK) return ret;
+    } else {
+        pwr &= ~0x03; // Power down HPL and HPR
+    }
+    
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_OUT_PWR_CTRL, pwr);
+    if (ret != ESP_OK) return ret;
+
+    // 2. Manage Mute/Gain (Page 1, Reg 0x10 and 0x11)
     // 0x00 = 0dB gain, enabled (unmuted)
     // 0x40 = Muted/disabled (bit 6 set)
     uint8_t value = enable ? 0x00 : 0x40;
 
-    esp_err_t ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, value);
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, value);
     if (ret != ESP_OK) return ret;
 
     ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_GAIN, value);
@@ -342,15 +365,40 @@ esp_err_t aic3204_enable_headphone_output(bool enable) {
 esp_err_t aic3204_enable_speaker_output(bool enable) {
     ESP_LOGI(TAG, "%s speaker output (JST connector)", enable ? "Enabling" : "Disabling");
 
-    // Page 1, Registers 0x12 (LOL_GAIN) and 0x13 (LOR_GAIN)
+    // 1. Manage Power (Page 1, Reg 0x09)
+    uint8_t pwr;
+    esp_err_t ret = aic3204_read_register(AIC3204_PAGE_1, AIC3204_OUT_PWR_CTRL, &pwr);
+    if (ret != ESP_OK) return ret;
+
+    if (enable) {
+        pwr |= 0x0C; // Power up LOL (bit 3) and LOR (bit 2)
+        
+        // Ensure routing is set (DAC_L -> LOL, DAC_R -> LOR)
+        ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_ROUTE, 0x08);
+        if (ret != ESP_OK) return ret;
+        ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_ROUTE, 0x08);
+        if (ret != ESP_OK) return ret;
+    } else {
+        pwr &= ~0x0C; // Power down LOL and LOR
+    }
+    
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_OUT_PWR_CTRL, pwr);
+    if (ret != ESP_OK) return ret;
+
+    // 2. Manage Mute/Gain (Page 1, Reg 0x12 and 0x13)
     // 0x00 = 0dB gain, enabled (unmuted)
     // 0x40 = Muted/disabled (bit 6 set)
     uint8_t value = enable ? 0x00 : 0x40;
 
-    esp_err_t ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_GAIN, value);
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_GAIN, value);
     if (ret != ESP_OK) return ret;
 
     ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_GAIN, value);
+    if (ret != ESP_OK) return ret;
+
+    // 3. Manage Class-D Speaker Driver (Page 1, Reg 0x20)
+    // Bit 1: Power (1=Up)
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, enable ? 0x02 : 0x00);
     if (ret != ESP_OK) return ret;
 
     return ESP_OK;

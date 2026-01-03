@@ -101,6 +101,10 @@ static esp_err_t playback_wav_data(const uint8_t *wav_data, size_t data_size) {
     
     // Enable XU316 playback mode to generate I2S clocks (BCLK/WS)
     ESP_LOGI(TAG, "Enabling XU316 I2S clock generation for playback...");
+    
+    // Ensure PA is enabled
+    xu316_enable_pa(true);
+    
     ret = xu316_enable_playback(true);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to enable XU316 playback mode: %s", esp_err_to_name(ret));
@@ -835,6 +839,10 @@ esp_err_t audio_playback_buffer_sync(const uint8_t *buffer, size_t buffer_size) 
     
     // Enable XU316 playback mode to generate I2S clocks (BCLK/WS)
     ESP_LOGI(TAG, "Enabling XU316 I2S clock generation for buffer playback...");
+    
+    // Ensure PA is enabled
+    xu316_enable_pa(true);
+    
     esp_err_t ret = xu316_enable_playback(true);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to enable XU316 playback mode: %s", esp_err_to_name(ret));
