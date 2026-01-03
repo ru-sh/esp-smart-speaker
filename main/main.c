@@ -341,16 +341,35 @@ void app_main(void) {
     } else {
         ESP_LOGE(TAG, "Audio playback initialization failed: %s", esp_err_to_name(ret));
     }
-    
+
+    // ========================================================================
+    // Configure Audio Output (Speaker by default)
+    // ========================================================================
+    // Note: MICDET pin is not connected on this board, jack detection disabled
+    // Manually configure audio output to speaker (JST connector)
+    ESP_LOGI(TAG, "Configuring audio output to speaker (JST connector)...");
+
+    ret = aic3204_enable_speaker_output(true);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to enable speaker output: %s", esp_err_to_name(ret));
+    }
+
+    ret = aic3204_enable_headphone_output(true);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to enable headphone output: %s", esp_err_to_name(ret));
+    }
+
+    ESP_LOGI(TAG, "Audio output configured: Speaker enabled, Headphone enabled");
+
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "Test Instructions:");
-    ESP_LOGI(TAG, "- Short press button: Play/Stop WAV file");
+    ESP_LOGI(TAG, "- Short press button: Play/Stop WAV file + Record with VAD");
     ESP_LOGI(TAG, "- Long press button: Cycle volume levels");
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "WAV file path: %s", CONFIG_WAV_FILE_PATH);
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "System ready and waiting for user input...");
-    
+
     // Blink LED to indicate ready state
     led_blink(LED_COLOR_GREEN, 200, 200, 3);
     

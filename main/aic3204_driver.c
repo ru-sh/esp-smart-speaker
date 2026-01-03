@@ -190,17 +190,20 @@ esp_err_t aic3204_init(void) {
     ret = aic3204_set_volume(AIC3204_VOL_DEFAULT);
     if (ret != ESP_OK) return ret;
     
-    // Unmute and set HP driver gain
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, 0x00);  // 0dB gain, unmuted
+    // Configure default audio output: Speaker enabled, Headphone disabled
+    ESP_LOGI(TAG, "Setting default output: Speaker (JST) enabled, Headphone (3.5mm) disabled");
+
+    // Disable HP driver (headphone output on 3.5mm jack) by default
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, 0x40);  // Muted/disabled
     if (ret != ESP_OK) return ret;
-    
-    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_GAIN, 0x00);  // 0dB gain, unmuted
+
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_GAIN, 0x40);  // Muted/disabled
     if (ret != ESP_OK) return ret;
-    
-    // Unmute and set Line-out driver gain
+
+    // Enable Line-out driver (speaker output on JST connector) by default
     ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_GAIN, 0x00);  // 0dB gain, unmuted
     if (ret != ESP_OK) return ret;
-    
+
     ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_GAIN, 0x00);  // 0dB gain, unmuted
     if (ret != ESP_OK) return ret;
     
@@ -299,7 +302,7 @@ esp_err_t aic3204_set_mute(bool mute) {
 
 esp_err_t aic3204_set_power(bool power_up) {
     ESP_LOGI(TAG, "Power %s codec", power_up ? "up" : "down");
-    
+
     if (power_up) {
         // Power up sequence already done in init
         return aic3204_init();
@@ -307,14 +310,48 @@ esp_err_t aic3204_set_power(bool power_up) {
         // Power down DAC
         esp_err_t ret = aic3204_write_register(AIC3204_PAGE_0, 0x3F, 0x00);
         if (ret != ESP_OK) return ret;
-        
+
         // Power down HP and Line-out
         ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HP_DRIVER, 0x00);
         if (ret != ESP_OK) return ret;
-        
+
         ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_SPK_AMP, 0x00);
         if (ret != ESP_OK) return ret;
-        
+
         return ESP_OK;
     }
+}
+
+esp_err_t aic3204_enable_headphone_output(bool enable) {
+    ESP_LOGI(TAG, "%s headphone output (3.5mm jack)", enable ? "Enabling" : "Disabling");
+
+    // Page 1, Registers 0x10 (HPL_GAIN) and 0x11 (HPR_GAIN)
+    // 0x00 = 0dB gain, enabled (unmuted)
+    // 0x40 = Muted/disabled (bit 6 set)
+    uint8_t value = enable ? 0x00 : 0x40;
+
+    esp_err_t ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPL_GAIN, value);
+    if (ret != ESP_OK) return ret;
+
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_HPR_GAIN, value);
+    if (ret != ESP_OK) return ret;
+
+    return ESP_OK;
+}
+
+esp_err_t aic3204_enable_speaker_output(bool enable) {
+    ESP_LOGI(TAG, "%s speaker output (JST connector)", enable ? "Enabling" : "Disabling");
+
+    // Page 1, Registers 0x12 (LOL_GAIN) and 0x13 (LOR_GAIN)
+    // 0x00 = 0dB gain, enabled (unmuted)
+    // 0x40 = Muted/disabled (bit 6 set)
+    uint8_t value = enable ? 0x00 : 0x40;
+
+    esp_err_t ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOL_GAIN, value);
+    if (ret != ESP_OK) return ret;
+
+    ret = aic3204_write_register(AIC3204_PAGE_1, AIC3204_LOR_GAIN, value);
+    if (ret != ESP_OK) return ret;
+
+    return ESP_OK;
 }

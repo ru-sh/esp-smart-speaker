@@ -86,10 +86,30 @@ esp_err_t aic3204_write_register(uint8_t page, uint8_t reg, uint8_t value);
 
 /**
  * @brief Reset codec to default state
- * 
+ *
  * @return ESP_OK on success, error code otherwise
  */
 esp_err_t aic3204_reset(void);
+
+/**
+ * @brief Enable/disable headphone output (3.5mm jack)
+ *
+ * Controls HPL (Headphone Left) and HPR (Headphone Right) drivers
+ *
+ * @param enable true to enable headphone output, false to disable
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t aic3204_enable_headphone_output(bool enable);
+
+/**
+ * @brief Enable/disable speaker output (JST connector)
+ *
+ * Controls LOL (Line Out Left) and LOR (Line Out Right) drivers
+ *
+ * @param enable true to enable speaker output, false to disable
+ * @return ESP_OK on success, error code otherwise
+ */
+esp_err_t aic3204_enable_speaker_output(bool enable);
 
 #ifdef __cplusplus
 }
